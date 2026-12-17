@@ -788,7 +788,7 @@ function extraCover(map: GameMap): BoxDef[] {
     const trough = (x: number, z: number) => B(x, z, 2.2, 0.7, "#5c5c5c", { h: 0.6, collide: true });
     const tree = (x: number, z: number) => [
       B(x, z, 0.6, 0.6, "#4a3320", { h: 3.2, collide: true, shape: "cylinder" }),
-      { x: x + 0.3, y: 4.4, z: z + 0.3, w: 4.6, h: 3.6, d: 4.6, color: "#2f6b2e", shape: "sphere" as const, collide: false, role: "trim" as const, pattern: "leaves" as Pattern, colors: ["#2f6b2e", "#1f4a20"] },
+      { x: x + 0.3, y: 4.4, z: z + 0.3, w: 3.6, h: 3.6, d: 3.6, color: "#2f6b2e", shape: "sphere" as const, collide: true, role: "trim" as const, pattern: "leaves" as Pattern, colors: ["#2f6b2e", "#1f4a20"] },
     ];
     const crate = (x: number, z: number, size = 1.2, h = 1) => B(x, z, size, size, "#8a6a44", { h, collide: true, pattern: "wood" });
     const chair = (x: number, z: number) => B(x, z, 1.7, 0.9, "#8b5a2b", { h: 0.95, collide: true, prop: "chair", pattern: "wood" });
@@ -974,10 +974,12 @@ function withRooms(map: GameMap): GameMap {
 /** Every map is authored as rooms at its final size; cover is validated on top of the built walls. */
 export const MAPS: GameMap[] = [mansion, farm, sewer, backrooms, westWing, laundry].map((m) => clearSpawns(withExtraCover(withRooms(m))));
 
+export const DOOR_OPEN_ANGLE = 1.84;
+
 function rotY(x: number, z: number, ang: number) {
   const c = Math.cos(ang);
   const s = Math.sin(ang);
-  return { x: x * c - z * s, z: x * s + z * c };
+  return { x: x * c + z * s, z: z * c - x * s };
 }
 
 function doorSegment(door: DoorDef, ang: number, a: number, b: number, pad: number): Collider {
@@ -1012,7 +1014,7 @@ function doorSegment(door: DoorDef, ang: number, a: number, b: number, pad: numb
 }
 
 export function doorColliders(door: DoorDef, open = false): Collider[] {
-  const ang = open ? 1.84 : 0;
+  const ang = open ? DOOR_OPEN_ANGLE : 0;
   const pad = open ? 0.05 : 0.1;
   const n = Math.max(5, Math.ceil(door.w / 0.26));
   const out: Collider[] = [];

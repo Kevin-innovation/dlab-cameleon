@@ -248,7 +248,7 @@ export function buildSightGrid(map: GameMap, cell = NAV_CELL, colliders: Collide
   const cols = Math.max(1, Math.ceil(map.w / cell));
   const rows = Math.max(1, Math.ceil(map.d / cell));
   const walkable = new Uint8Array(cols * rows).fill(1);
-  const tall = colliders.filter((box) => box.maxY >= SIGHT_BLOCK_HEIGHT);
+  const tall = colliders.filter((box) => box.minY <= 1.58 && box.maxY >= SIGHT_BLOCK_HEIGHT);
   for (const box of tall) {
     const c0 = Math.max(0, Math.floor((box.minX - 0.03) / cell));
     const c1 = Math.min(cols - 1, Math.floor((box.maxX + 0.03) / cell));

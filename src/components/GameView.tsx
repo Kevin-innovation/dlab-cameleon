@@ -782,7 +782,7 @@ export function GameView({
           session.me().set("pose", "stand", true);
           session.me().set("role", role, true);
           session.me().set("alive", role !== "spectator", true);
-          session.me().set("ready", false, true);
+          session.me().set("ready", session.kind === "practice", true);
           setTargetColor("");
           setTargetRoughness(null);
           setPaintOpen(false);
@@ -1450,11 +1450,10 @@ export function GameView({
         <header className="game-topbar pointer-events-none absolute left-0 right-0 top-0 z-10 grid grid-cols-[1fr_auto_1fr] items-start gap-2 p-3">
           <div className="min-w-0 justify-self-start rounded-2xl bg-black/45 px-3 py-2 backdrop-blur-sm">
             <div className="text-[11px] tracking-wide text-lime/80">
-              {serverName} · {roomTitle}
-              {session.kind === "practice" ? " · AI 매치" : ""} · Three.js
+              {hud.phase === "lobby" ? "맵 미리보기" : `${serverName} · ${roomTitle}`}
             </div>
             <div className="font-display text-lg leading-none">
-              {hud.phase === "lobby" && "대기실 — WASD·조이스틱으로 이동"}
+              {hud.phase === "lobby" && getMap(hud.mapId).name}
               {hud.phase === "prepare" && "역할 확인 · 곧 위장 시작"}
               {hud.phase === "hide" && "위장 시간"}
               {hud.phase === "hunt" && "수색 중"}
@@ -1625,7 +1624,7 @@ export function GameView({
 
         {focus && <RevealPanel room={hud} player={focus} onStep={(step) => reviewStep.current(step)} />}
 
-        {!hunterHide && !clue && !hud.feed.some((f) => nowTick - f.at < 9000) && hud.phase !== "result" && hud.phase !== "reveal" && (
+        {hud.phase !== "lobby" && !hunterHide && !clue && !hud.feed.some((f) => nowTick - f.at < 9000) && hud.phase !== "result" && hud.phase !== "reveal" && (
           <div id="game-instructions" className="absolute left-3 top-[4.6rem] z-10 max-w-[360px] rounded-2xl bg-black/40 px-3 py-2 text-[12px] leading-relaxed text-white/80 backdrop-blur-sm">
             {myRole === "hunter" && hud.phase === "hunt" ? (
               <>

@@ -3,7 +3,7 @@ import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.j
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { GRAVITY, JUMP_SPEED, LOOK_SENS, PAINT_SPEED, PLAYER_SPEED, RUN_SPEED, SNEAK_SPEED, WHITE } from "../config";
-import { BOX_COLLIDE_OUTSET, doorColliders, getMap, mapColliders } from "../maps";
+import { BOX_COLLIDE_OUTSET, DOOR_OPEN_ANGLE, doorColliders, getMap, mapColliders } from "../maps";
 import type { BodyPart, BoxDef, Collider, DoorDef, GameMap, PaintBlob, PlayerSnap, Pose, PropKind, RoomState } from "../types";
 import { isSearchRace, hiderAlive, isGhost, isHunter } from "../round";
 import { BODY_SCALE, effectiveBodySize, type BodySize } from "../types";
@@ -787,7 +787,7 @@ export class GameWorld {
     if (key === this.doorStateKey) return;
     this.doorStateKey = key;
     for (const d of this.doorRigs) {
-      d.pivot.rotation.y = open[d.def.id] ? 1.84 : 0;
+      d.pivot.rotation.y = open[d.def.id] ? DOOR_OPEN_ANGLE : 0;
     }
     this.colliders = [
       ...this.baseColliders,
@@ -932,9 +932,11 @@ export class GameWorld {
     // The map boundary keeps normal movement a little inside the room, so its
     // rendered wall can be more than the body radius away from the player.
     // C should still reach that wall and snap the player onto its surface.
-    const hit = nearestSurface(this.localX, this.localZ, this.colliders, 0.9);
+    const hit = nearestSurface(this.localX, this.localZ, this.colliders, 0.9, this.localY, poseHeight("stick") * BODY_SCALE[this.bodySize].y);
     if (!hit || hit.dist < 0.04 || hit.dist > CLING_REACH) return false;
     const box = hit.box;
+    const previousX = this.localX;
+    const previousZ = this.localZ;
     // Cling rails run along X or Z. A rotated prop's face is diagonal, so sliding
     // along an axis would walk the body into (or off) the surface; skip those.
     if (!isAxisAligned(box)) return false;
@@ -965,6 +967,15 @@ export class GameWorld {
       };
       this.localZ = this.cling.plane + sign * pad;
       this.localX = Math.max(this.cling.minA, Math.min(this.cling.maxA, this.localX));
+    }
+    const scale = BODY_SCALE[this.bodySize];
+    const top = this.localY + poseHeight("stick") * scale.y;
+    if (blockedByBoxes(this.localX, this.localZ, poseRadius("stick") * scale.xz,
+      this.colliders.filter((b) => b !== box), this.localY, top)) {
+      this.cling = null;
+      this.localX = previousX;
+      this.localZ = previousZ;
+      return false;
     }
     this.yaw = Math.atan2(this.cling.axis === "x" ? this.cling.sign : 0, this.cling.axis === "z" ? this.cling.sign : 0);
     this.vy = 0;
@@ -1112,7 +1123,7 @@ export class GameWorld {
     }
 
     if (this.grounded && (k.has(" ") || k.has("space")) && !input.paintOpen) {
-      const wall = nearestSurface(this.localX, this.localZ, boxes, CLING_REACH);
+      const wall = nearestSurface(this.localX, this.localZ, boxes, CLING_REACH, this.localY, h);
       if (wall && this.tryCling(pose)) {
         // The same Space press that attached us must not detach us next frame.
         this.clingSpaceLatch = true;
@@ -1222,7 +1233,7 @@ export class GameWorld {
     // Moving along or up the wall must not push the body into a neighbouring
     // wall or prop; the clung box itself is excluded since we sit on its face.
     const others = this.colliders.filter((b) => !sameCollider(b, cling.box));
-    const h = poseHeight("stick");
+    const h = poseHeight("stick") * BODY_SCALE[this.bodySize].y;
     let nextX = cling.axis === "x" ? cling.plane + cling.sign * pad : Math.max(cling.minA, Math.min(cling.maxA, this.localX + rx * along * speed));
     let nextZ = cling.axis === "z" ? cling.plane + cling.sign * pad : Math.max(cling.minA, Math.min(cling.maxA, this.localZ + rz * along * speed));
     // Box-only checks: on a perimeter wall the body legitimately sits inside the room-edge margin.
@@ -1230,7 +1241,11 @@ export class GameWorld {
       nextX = this.localX;
       nextZ = this.localZ;
     }
-    const nextY = Math.max(0, Math.min(this.clingFeetMax(cling.maxY), this.localY + climb * speed));
+    let nextY = Math.max(0, Math.min(this.clingFeetMax(cling.maxY), this.localY + climb * speed));
+    if (climb > 0) {
+      const overhead = headHit(nextX, nextZ, r, this.localY + h, nextY + h, others);
+      if (overhead !== null) nextY = Math.max(0, overhead - h - 0.02);
+    }
     this.localX = nextX;
     this.localZ = nextZ;
     if (!blockedByBoxes(nextX, nextZ, r, others, nextY, nextY + h)) this.localY = nextY;
@@ -1505,6 +1520,20 @@ export class GameWorld {
         if (hit) dist = Math.min(dist, Math.max(0.42, hit.distance - 0.22));
       }
       this.camera.position.copy(this.camEye).addScaledVector(this.camDir, dist);
+      // A trunk beside a wall can leave almost no space behind the clinging player.
+      if (this.cling && !opts.paintOpen && dist < 1.8) {
+        for (const sign of [-1, 1]) {
+          this.camProbe.copy(this.camDir).addScaledVector(this.camSide, sign * 2.5).normalize();
+          this.camRay.set(this.camEye, this.camProbe);
+          const hit = this.camRay.intersectObjects(this.camBlockers, false)[0];
+          const room = hit ? hit.distance - 0.24 : maxDist;
+          if (room > dist + 0.25) {
+            dist = room;
+            this.camera.position.copy(this.camEye).addScaledVector(this.camProbe, room);
+          }
+        }
+        this.camera.lookAt(this.camEye);
+      }
     } else {
       this.camera.position.copy(this.camEye);
     }
