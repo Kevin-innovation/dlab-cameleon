@@ -28,6 +28,24 @@ export const PLAYER_RADIUS = 0.32;
 export const LOOK_SENS = 0.003;
 export const TAG_RANGE = 8;
 export const SHOT_COOLDOWN = 900;
+/** A miss on a still target freezes the hunter (host option, seconds). Running targets stay free. */
+export const DEFAULT_MISS_PENALTY_SEC = 2.5;
+export const MISS_PENALTY_MAX_SEC = 5;
+/** Hiders creep during the hunt: no sprint, so a spotted hider cannot simply outrun the gun. */
+export const HIDER_HUNT_SPEED = 3.6;
+/** Footprints a moving hider leaves for hunters: one every FOOTPRINT_EVERY_MS, fading over FOOTPRINT_FADE_MS. */
+export const FOOTPRINT_EVERY_MS = 600;
+export const FOOTPRINT_FADE_MS = 3000;
+/** Near miss: a hunter came within NEAR_MISS_IN m of a still hider and left past NEAR_MISS_OUT m. */
+export const NEAR_MISS_IN = 2;
+export const NEAR_MISS_OUT = 4;
+export const NEAR_MISS_POINTS = 30;
+export const NEAR_MISS_COOLDOWN_MS = 10000;
+export const NEAR_MISS_MAX = 3;
+/** Taunting within TAUNT_BONUS_RANGE m of a hunter and surviving TAUNT_BONUS_HOLD_MS pays TAUNT_BONUS_POINTS. */
+export const TAUNT_BONUS_RANGE = 6;
+export const TAUNT_BONUS_HOLD_MS = 10000;
+export const TAUNT_BONUS_POINTS = 15;
 /** Original rules: 5 rounds, miss -1, hit +1, shots at a running hider are free. */
 export const DEFAULT_AMMO = 5;
 export const AMMO_MIN = 1;

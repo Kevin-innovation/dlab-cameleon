@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accrueMissed, MISSED_FOV_COS, MISSED_RANGE, missedPointsPerSecond } from "../missed";
+import { accrueMissed, isCloseTaunt, MISSED_FOV_COS, MISSED_RANGE, missedPointsPerSecond, settleTaunts, stepNearMiss, type NearMissEntry } from "../missed";
 import type { PlayerSnap } from "../types";
 
 function snap(id: string, x: number, z: number, yaw = 0, extra: Partial<PlayerSnap> = {}): PlayerSnap {
@@ -11,6 +11,12 @@ describe("missedPointsPerSecond", () => {
     expect(missedPointsPerSecond(1)).toBeGreaterThan(missedPointsPerSecond(6));
     expect(missedPointsPerSecond(MISSED_RANGE)).toBe(0);
     expect(missedPointsPerSecond(MISSED_RANGE + 1)).toBe(0);
+  });
+
+  it("keeps close range near the 25/s ceiling and falls off steeply after 4m", () => {
+    expect(missedPointsPerSecond(0)).toBe(25);
+    expect(missedPointsPerSecond(4)).toBe(15);
+    expect(missedPointsPerSecond(8)).toBeCloseTo(3.75, 2);
   });
 });
 
@@ -45,5 +51,37 @@ describe("accrueMissed", () => {
     const second = snap("h2", 0, -8, Math.PI); // looking toward +z, at the same hider
     const out = accrueMissed([hunter, second], [seen], 1, () => true);
     expect(out.get("a")).toBeCloseTo(missedPointsPerSecond(4) * 2, 5);
+  });
+});
+
+describe("stepNearMiss", () => {
+  const still = snap("a", 0, 0);
+  it("pays once when a hunter comes within 2m and leaves past 4m", () => {
+    const state = new Map<string, NearMissEntry>();
+    expect(stepNearMiss(state, [snap("h", 1.5, 0)], [still], 0).awarded).toEqual([]);
+    expect(stepNearMiss(state, [snap("h", 3, 0)], [still], 500).awarded).toEqual([]);
+    const out = stepNearMiss(state, [snap("h", 5, 0)], [still], 1000);
+    expect(out.awarded).toEqual(["a"]);
+    expect(out.closest.get("a")).toBe(5);
+    // Cooldown: an immediate second pass pays nothing.
+    stepNearMiss(state, [snap("h", 1, 0)], [still], 2000);
+    expect(stepNearMiss(state, [snap("h", 6, 0)], [still], 3000).awarded).toEqual([]);
+  });
+
+  it("does not pay a hider who moved while the hunter was close", () => {
+    const state = new Map<string, NearMissEntry>();
+    stepNearMiss(state, [snap("h", 1, 0)], [still], 0);
+    stepNearMiss(state, [snap("h", 1, 0)], [snap("a", 0, 0, 0, { moving: true })], 300);
+    expect(stepNearMiss(state, [snap("h", 6, 0)], [still], 600).awarded).toEqual([]);
+  });
+});
+
+describe("taunt bonus", () => {
+  it("counts only taunts near a hunter and pays survivors after the hold", () => {
+    expect(isCloseTaunt({ x: 0, z: 0 }, [snap("h", 5, 0)])).toBe(true);
+    expect(isCloseTaunt({ x: 0, z: 0 }, [snap("h", 7, 0)])).toBe(false);
+    const pending = new Map([["a", 0], ["b", 0], ["c", 5000]]);
+    expect(settleTaunts(pending, 10000, (id) => id !== "b")).toEqual(["a"]);
+    expect([...pending.keys()]).toEqual(["c"]);
   });
 });

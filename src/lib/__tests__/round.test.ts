@@ -315,6 +315,18 @@ describe("processFire", () => {
     expect(room.phase).toBe("hunt");
   });
 
+  it("freezes the hunter after missing a still target, but not a running one", () => {
+    const missed = processFire(huntRoom(), players, "h1", "", NOW);
+    expect(missed.room.stuns.h1).toBe(NOW + missed.room.missPenaltySec * 1000);
+    expect(missed.room.stats.h1?.misfires).toBe(1);
+    // Frozen: the next shot is ignored even at a sitting target in range.
+    expect(processFire(missed.room, players, "h1", "t1", NOW + 500).tagged).toBeUndefined();
+    const runners = [snap("h1"), snap("t2", { x: 30, z: 0, moving: true })];
+    const chase = processFire(huntRoom(), runners, "h1", "t2", NOW);
+    expect(chase.room.stuns.h1).toBeUndefined();
+    expect(processFire(huntRoom({ missPenaltySec: 0 }), players, "h1", "", NOW).room.stuns.h1).toBeUndefined();
+  });
+
   it("misses when the target is out of range or out of sight", () => {
     const far = processFire(huntRoom(), players, "h1", "t2", NOW);
     expect(far.tagged).toBeUndefined();
@@ -334,7 +346,7 @@ describe("processFire", () => {
   });
 
   it("consumes ammo on a miss and restores it on a hit (original rules)", () => {
-    const room = huntRoom({ ammoEnabled: true, ammoCount: 3, ammo: { h1: 2 } });
+    const room = huntRoom({ ammoEnabled: true, ammoCount: 3, ammo: { h1: 2 }, missPenaltySec: 0 });
     const missed = processFire(room, players, "h1", "", NOW);
     expect(missed.room.ammo.h1).toBe(1);
     expect(missed.room.phase).toBe("hunt");
@@ -350,7 +362,7 @@ describe("processFire", () => {
   });
 
   it("shooting at a running hider is free even when it misses", () => {
-    const room = huntRoom({ ammoEnabled: true, ammoCount: 3, ammo: { h1: 2 } });
+    const room = huntRoom({ ammoEnabled: true, ammoCount: 3, ammo: { h1: 2 }, missPenaltySec: 0 });
     const running = [snap("h1"), snap("t1", { x: 20, moving: true })];
     const miss = processFire(room, running, "h1", "t1", NOW);
     expect(miss.tagged).toBeUndefined();

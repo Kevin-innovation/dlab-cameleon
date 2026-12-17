@@ -1,11 +1,11 @@
-import { SHOT_COOLDOWN, TAG_RANGE, WHITE } from "./config";
+import { HIDER_HUNT_SPEED, SHOT_COOLDOWN, TAG_RANGE, WHITE } from "./config";
 import { hunterVisibility, lightLevelAt } from "./camouflage";
 import { gatherPositions } from "./gather";
 import { blocked, blockedByBoxes, moveWithSlide, poseHeight, poseRadius, probesBlocked } from "./engine/collision";
 import { doorColliders, mapColliders } from "./maps";
 import { findPath, NAV_HEAD_HEIGHT, NAV_STEP_HEIGHT, navGridFor, sightClear, sightGridFor, type NavGrid } from "./nav";
 import { snapsFrom } from "./session/types";
-import { isSearchRace, withImprints, hiderAlive, isHunter, roleOf, roleSpawn } from "./round";
+import { isSearchRace, withImprints, hiderAlive, isHunter, isStunned, roleOf, roleSpawn } from "./round";
 import type { Session, SessionPlayer } from "./session";
 import type { Collider, GameMap, PaintBlob, Pose, RoomState } from "./types";
 
@@ -501,6 +501,11 @@ export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt
     let yaw = Number(p.get("yaw") ?? 0);
 
     if (hunter && room.phase === "hunt") {
+      // Same miss freeze as a human hunter: stand still until it wears off.
+      if (isStunned(room, p.id, now)) {
+        p.set("moving", false);
+        continue;
+      }
       const hiders = snaps.filter((s) => s.alive && !s.hunter && s.id !== p.id && s.id !== "copy:" + p.id);
       const whistle = room.taunts.findLast((t) => t.at > br.lastSeenAt && hiderAlive(room, t.id));
       if (whistle && Number.isFinite(whistle.x) && Number.isFinite(whistle.y)) {
@@ -514,6 +519,12 @@ export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt
       for (const h of hiders) {
         if (!clearSight(map, x, z, h.x, h.z, doorCols)) continue;
         const dist = Math.hypot(h.x - x, h.z - z);
+        // Footprints: a hider moving in the open gives its position away even off-axis.
+        if (h.moving && dist < 12) {
+          br.lastSeenX = h.x;
+          br.lastSeenZ = h.z;
+          br.lastSeenAt = now;
+        }
         const facing = (-Math.sin(yaw) * (h.x - x) - Math.cos(yaw) * (h.z - z)) / Math.max(0.01, dist);
         if (dist > 1.2 && facing < 0.45) continue;
         const see = hunterVisibility(h.camoScore, dist, h.pose, h.moving, lightLevelAt(map, h.x, h.z));
@@ -681,7 +692,7 @@ export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt
         z,
         { x: br.tx, z: br.tz },
         dt,
-        br.behavior === "fleeing" ? 6.4 : 5.8,
+        Math.min(br.behavior === "fleeing" ? 6.4 : 5.8, room.phase === "hunt" && !isSearchRace(room) ? HIDER_HUNT_SPEED : Infinity),
         poseRadius("stand"),
         navFor(poseRadius("stand")),
         now,

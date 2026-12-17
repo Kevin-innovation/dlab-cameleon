@@ -9,6 +9,9 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
+  HIDER_HUNT_SPEED,
+  NEAR_MISS_POINTS,
+  TAUNT_BONUS_POINTS,
   MISSED_FLUSH_MS,
   MISSED_SHOWN_MS,
   SHOT_COOLDOWN,
@@ -39,6 +42,7 @@ import {
   isGhost,
   isHunter,
   isParticipant,
+  isStunned,
   remaining,
   reconcileRoomPlayers,
   roleOf,
@@ -47,10 +51,10 @@ import {
   processFire,
 } from "@/lib/round";
 import { gatherPositions } from "@/lib/gather";
-import { accrueMissed } from "@/lib/missed";
+import { accrueMissed, isCloseTaunt, settleTaunts, stepNearMiss, type NearMissEntry } from "@/lib/missed";
 import { hudSignature, snapsFrom, type Session } from "@/lib/session";
 import { debugBrains, resetSoloBots, tickSoloBots } from "@/lib/ai";
-import type { PaintBlob, PlayerSnap, Pose, RoomState } from "@/lib/types";
+import type { PaintBlob, PlayerSnap, Pose, RoomState, RoundStats } from "@/lib/types";
 import { effectiveBodySize, POSES } from "@/lib/types";
 import { AccessibleModal } from "./AccessibleModal";
 import { Lobby } from "./game/Lobby";
@@ -323,6 +327,10 @@ export function GameView({
     let bakedId = startMap.id;
     const hostTauntSeq = new Map<string, number>();
     const missedAcc = new Map<string, number>();
+    // Host-only round trackers: near misses, closest still distance, close taunts awaiting payout.
+    const nearMiss = new Map<string, NearMissEntry>();
+    const closestAcc = new Map<string, number>();
+    const pendingTaunts = new Map<string, number>();
     let botSimDt = 1 / BOT_TICK_HZ;
     let missedSightDt = 0;
     let lastMissedFlush = 0;
@@ -594,6 +602,7 @@ export function GameView({
     function fire(room: RoomState, id: string, x?: number, y?: number) {
       const now = Date.now();
       if (now - lastShot < SHOT_COOLDOWN || (!isSearchRace(room) && room.ammoEnabled && !(room.ammo[id] > 0))) return;
+      if (isStunned(room, id, session.serverNow())) return;
       lastShot = now;
       world.playShot(id, true);
       const seq = Number(session.me().get("shootSeq") ?? 0) + 1;
@@ -688,8 +697,29 @@ export function GameView({
     window.addEventListener("pointerup", onPointerUpPaint);
     window.addEventListener("pointercancel", onPointerUpPaint);
 
+    /** Bonus points join the Missed Spot pool (paid at round end, scaled by body size) and the round stats. */
+    function awardBonus(room: RoomState, ids: string[], points: number, key: "nearMiss" | "tauntBonus") {
+      if (!ids.length) return room;
+      const stats = { ...room.stats };
+      for (const id of ids) {
+        missedAcc.set(id, (missedAcc.get(id) ?? 0) + points);
+        stats[id] = { ...stats[id], [key]: (stats[id]?.[key] ?? 0) + (key === "nearMiss" ? 1 : points) };
+      }
+      return { ...room, stats };
+    }
+
     function flushMissed(room: RoomState) {
-      if (!missedAcc.size || room.phase !== "hunt") return room;
+      if (room.phase !== "hunt") return room;
+      if (closestAcc.size) {
+        const stats = { ...room.stats };
+        for (const [id, d] of closestAcc) {
+          const prev = stats[id]?.closest;
+          if (prev === undefined || d < prev) stats[id] = { ...stats[id], closest: Math.round(d * 10) / 10 };
+        }
+        closestAcc.clear();
+        room = { ...room, stats };
+      }
+      if (!missedAcc.size) return room;
       const missed = { ...room.missed };
       for (const [id, pts] of missedAcc) missed[id] = Math.round(((missed[id] ?? 0) + pts) * 100) / 100;
       missedAcc.clear();
@@ -797,6 +827,9 @@ export function GameView({
         seenPhase = room.phase;
         if (room.phase === "hunt") {
           lastWhistle.clear();
+          nearMiss.clear();
+          closestAcc.clear();
+          pendingTaunts.clear();
           lastForced = lastMissedShown = lastMissedFlush = session.serverNow();
           if (isSearchRace(room) && me && isParticipant(room, me.id)) {
             const idx = room.participantIds.indexOf(me.id);
@@ -847,7 +880,9 @@ export function GameView({
         look.dy = 0;
       }
       world.syncDoors(room.doors ?? {});
-      const hunterWait = !!(me && isHunter(room, me.id) && room.phase === "hide");
+      // A miss on a still target freezes the hunter for a moment (room option).
+      const hunterWait = !!(me && isHunter(room, me.id) && (room.phase === "hide" || isStunned(room, me.id, session.serverNow())));
+      world.moveCap = me && room.phase === "hunt" && !isSearchRace(room) && hiderAlive(room, me.id) ? HIDER_HUNT_SPEED : Infinity;
       const pose = ((session.me().get("pose") as Pose) || "stand") as Pose;
       const ghost = !!me && isGhost(room, me.id);
       // Infection: a caught hider becomes a hunter mid-hunt. Drop every hider-only
@@ -954,7 +989,7 @@ export function GameView({
         const reconciled = reconcileRoomPlayers(room, livePlayers);
         const nowMs = session.serverNow();
         let next = tickRoom(reconciled, livePlayers, nowMs);
-        if (reconciled.phase === "hunt" && next.phase === "reveal" && missedAcc.size) {
+        if (reconciled.phase === "hunt" && next.phase === "reveal" && (missedAcc.size || closestAcc.size)) {
           next = tickRoom(flushMissed(reconciled), livePlayers, nowMs);
         }
         // Missed Spot: still hiders in a hunter's view earn points; flush to the room every few seconds.
@@ -968,7 +1003,13 @@ export function GameView({
             for (const [id, pts] of accrueMissed(hunters, hiders, sightDt, (a, b) => world.hasLineOfSight(a.id, b.id))) {
               missedAcc.set(id, (missedAcc.get(id) ?? 0) + pts);
             }
+            if (!isSearchRace(room)) {
+              const { awarded, closest } = stepNearMiss(nearMiss, hunters, hiders, nowMs);
+              for (const [id, d] of closest) closestAcc.set(id, Math.min(d, closestAcc.get(id) ?? Infinity));
+              next = awardBonus(next, awarded, NEAR_MISS_POINTS, "nearMiss");
+            }
           }
+          next = awardBonus(next, settleTaunts(pendingTaunts, nowMs, (id) => hiderAlive(next, id)), TAUNT_BONUS_POINTS, "tauntBonus");
           if (nowMs - lastMissedFlush > MISSED_FLUSH_MS) next = flushMissed(next);
           if (nowMs - lastMissedShown > MISSED_SHOWN_MS) {
             lastMissedShown = nowMs;
@@ -987,6 +1028,9 @@ export function GameView({
             if (next.phase !== "hunt" || isHunter(next, p.id) || !isParticipant(next, p.id)) continue;
             if (nowMs - (lastWhistle.get(p.id) ?? 0) < TAUNT_COOLDOWN) continue;
             lastWhistle.set(p.id, nowMs);
+            const at = { x: Number(p.get("x") ?? 0), z: Number(p.get("z") ?? 0) };
+            if (!isSearchRace(next) && hiderAlive(next, p.id) && !pendingTaunts.has(p.id)
+              && isCloseTaunt(at, livePlayers.filter((h) => isHunter(next, h.id)))) pendingTaunts.set(p.id, nowMs);
             next = {
               ...next,
               taunts: [
@@ -1027,6 +1071,8 @@ export function GameView({
           next.hostName !== room.hostName ||
           next.missed !== room.missed ||
           next.missedShown !== room.missedShown ||
+          next.stats !== room.stats ||
+          next.stuns !== room.stuns ||
           next.lastTag?.at !== room.lastTag?.at ||
           (next.feed?.length ?? 0) !== (room.feed?.length ?? 0) ||
           JSON.stringify(next.ammo) !== JSON.stringify(room.ammo) ||
@@ -1188,6 +1234,22 @@ export function GameView({
       session.me().set("camoScore", score, false);
     }
   }, [camouflage.score, session]);
+  // Hider-only pop when the host pays a near-miss or close-taunt bonus.
+  const myStats: RoundStats | undefined = me ? hud.stats?.[me.id] : undefined;
+  const seenBonus = useRef({ round: 0, nearMiss: 0, tauntBonus: 0 });
+  const [bonusToast, setBonusToast] = useState<{ text: string; at: number } | null>(null);
+  useEffect(() => {
+    const seen = seenBonus.current;
+    if (seen.round !== hud.round) {
+      seenBonus.current = { round: hud.round, nearMiss: myStats?.nearMiss ?? 0, tauntBonus: myStats?.tauntBonus ?? 0 };
+      return;
+    }
+    const near = myStats?.nearMiss ?? 0;
+    const taunt = myStats?.tauntBonus ?? 0;
+    if (near > seen.nearMiss) setBonusToast({ text: `아슬아슬! 술래를 속였어요 +${NEAR_MISS_POINTS}`, at: session.serverNow() });
+    else if (taunt > seen.tauntBonus) setBonusToast({ text: `도발 성공! +${TAUNT_BONUS_POINTS}`, at: session.serverNow() });
+    seenBonus.current = { round: hud.round, nearMiss: near, tauntBonus: taunt };
+  }, [hud.round, myStats?.nearMiss, myStats?.tauntBonus, session]);
   const clue = hud.mode === "clue" && hud.phase === "hunt" ? people.find((p) => p.id === activeClue(hud)) : undefined;
   const clueCanvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
@@ -1195,6 +1257,9 @@ export function GameView({
     if (ctx && clue) drawBodyPreview(ctx, clue.fill, clue.blobs);
   }, [clue]);
   const hunterHide = myRole === "hunter" && hud.phase === "hide";
+  /** Hiders creep during the hunt (no sprint) and leave footprints when they move. */
+  const creeping = myRole === "hider" && hud.phase === "hunt" && !isSearchRace(hud);
+  const stunLeft = me && myRole === "hunter" && hud.phase === "hunt" ? Math.ceil(((hud.stuns?.[me.id] ?? 0) - nowTick) / 1000) : 0;
   const timeLeft = remaining(hud, nowTick);
   const reviewOrder = [...new Set([...Object.keys(hud.missed), ...hud.participantIds])];
   const hideouts = people.filter((p) => hud.participantIds.includes(p.id) && !hud.hunterIds.includes(p.id))
@@ -1574,6 +1639,17 @@ export function GameView({
             </div>
           )}
 
+          {stunLeft > 0 && (
+            <div className="rounded-2xl bg-pink/90 px-6 py-2 text-center text-black shadow-lg" role="status" aria-live="assertive">
+              <div className="font-display text-xl leading-none">오발! {stunLeft}초 경직</div>
+              <p className="mt-1 text-xs font-semibold">멈춰 있는 대상은 확신할 때만 쏘세요</p>
+            </div>
+          )}
+          {bonusToast && myRole === "hider" && nowTick - bonusToast.at < 2500 && (
+            <div className="rounded-2xl bg-lime px-6 py-2 text-center text-black shadow-lg" role="status" aria-live="polite">
+              <div className="font-display text-xl leading-none">{bonusToast.text}</div>
+            </div>
+          )}
           {nowTick - poseRefusedAt < 1800 && (
             <div className="rounded-2xl bg-black/70 px-5 py-2 text-center" role="status">
               <div className="font-display text-base text-pink">공간이 좁아 이 자세를 취할 수 없어요</div>
@@ -1629,11 +1705,13 @@ export function GameView({
             {myRole === "hunter" && hud.phase === "hunt" ? (
               <>
                 <div>술래 1인칭 · 우클릭 3인칭 · WASD · Shift 달리기 · Ctrl 숙이기</div>
-                <div className="mt-1 text-pink">좌클릭 발견 · {!isSearchRace(hud) && hud.ammoEnabled ? "탄 1발 소모 · " : "탄약 제한 없음 · "}Tab 현황</div>
+                <div className="mt-1 text-pink">좌클릭 발견 · {!isSearchRace(hud) && hud.missPenaltySec > 0 ? `멈춘 대상 빗나가면 ${hud.missPenaltySec}초 경직 · ` : ""}{!isSearchRace(hud) && hud.ammoEnabled ? "빗나가면 탄 −1 · " : ""}Tab 현황</div>
+                {!isSearchRace(hud) && <div className="mt-1 text-white/70">바닥 발자국 = 방금 움직인 카멜레온</div>}
               </>
             ) : (
               <>
-                <div>WASD 걷기 · Shift 달리기 · Space 점프 · 벽 앞 Space 붙기</div>
+                <div>{creeping ? "수색 중엔 달릴 수 없음 · 움직이면 술래에게 발자국이 보임" : "WASD 걷기 · Shift 달리기 · Space 점프 · 벽 앞 Space 붙기"}</div>
+                {creeping && <div className="text-lime">멈춘 채 술래를 가까이서 속이면 큰 점수 · 근처에서 T 도발 후 버티면 보너스</div>}
                 <div>화면 버튼으로 자세·페인트 · T 도발 · V 관전 · E 문 · Tab 현황</div>
               </>
             )}
@@ -1717,6 +1795,7 @@ export function GameView({
         {!hunterHide && hud.phase !== "result" && hud.phase !== "reveal" && !paintOpen && (
           <TouchControls
             canWatch={canWatch}
+            canRun={!creeping}
             canFire={myRole === "hunter" && hud.phase === "hunt"}
             clinging={clinging}
             canOpenDoor={atDoor && !watching && !clinging}
@@ -1994,7 +2073,8 @@ export function GameView({
             <li>WASD 걷기, Shift 달리기, Space 점프. 벽 앞에서 Space를 누르면 붙고, 붙은 뒤 E로 오르고 Q로 내려가며 Space로 뗍니다.</li>
             <li>화면의 자세 버튼으로 몸의 형태를 고르고, F로 페인트를 엽니다. Space로 벽 색을 빨아 칠하고, T로 휘파람, V로 관전, E로 문을 엽니다. 열고 지나가면 닫힙니다.</li>
             <li>위장도는 찍은 표면과의 유사도입니다. 몸의 윤곽과 무늬를 배경에 맞추세요. 사거리는 위장도와 관계없이 8m입니다.</li>
-            <li>술래는 1인칭으로 맵을 수색합니다. 우클릭으로 3인칭을 전환하고, 가까이 조준해 맞히면 상대를 발견합니다. 탄약 제한은 방 옵션입니다.</li>
+            <li>술래는 1인칭으로 맵을 수색합니다. 우클릭으로 3인칭을 전환하고, 가까이 조준해 맞히면 상대를 발견합니다. 멈춰 있는 대상을 쏘다 빗나가면 잠시 경직되니 확신할 때만 쏘세요. 움직이는 카멜레온은 바닥에 발자국을 남깁니다.</li>
+            <li>수색이 시작되면 카멜레온은 달릴 수 없습니다. 멈춘 채 술래를 가까이서 속일수록 점수가 크게 오르고, 술래가 2m 안까지 왔다가 그냥 지나가면 아슬아슬 보너스를 받습니다. 술래 근처에서 도발(T)하고 10초 버티면 추가 점수입니다.</li>
             <li>기본 숨바꼭질에서는 발견된 Hider가 관전 상태가 됩니다. 감염은 별도 커스텀 모드입니다.</li>
             <li>Tab을 누르면 참여자·생존자·탈락자와 점수가 나옵니다. 발견 +{SCORE_TAG}, 생존 승리 +{SCORE_SURVIVE}, 술래 승리 +{SCORE_HUNT_WIN}.</li>
             <li>우측 접속자 패널에서 현재 참여자와 방 채팅을 대기실·라운드 중 모두 확인할 수 있습니다.</li>
@@ -2014,6 +2094,7 @@ export function GameView({
 
 function TouchControls({
   canWatch,
+  canRun,
   canFire,
   canOpenDoor,
   clinging,
@@ -2036,6 +2117,8 @@ function TouchControls({
   onJoystickEnd,
 }: {
   canWatch: boolean;
+  /** Hiders cannot sprint during the hunt. */
+  canRun: boolean;
   canFire: boolean;
   canOpenDoor: boolean;
   clinging: boolean;
@@ -2236,8 +2319,8 @@ function TouchControls({
           </>
         ) : (
           <>
-            {button("shift", "달리기", "h-12")}
-            {button(" ", "점프", "h-12")}
+            {canRun && button("shift", "달리기", "h-12")}
+            {button(" ", "점프", canRun ? "h-12" : "col-span-2 h-12")}
           </>
         )}
       </div>
