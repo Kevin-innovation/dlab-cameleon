@@ -270,7 +270,7 @@ export default function GameApp() {
       <GameView
         session={session}
         serverName={screen.t === "practice" ? "AI 매치" : CHANNEL.name}
-        roomLabel={screen.t === "practice" ? "호스트 + AI 7인" : `코드 ${session.roomCode}`}
+        roomLabel={screen.t === "practice" ? "AI 연습" : `코드 ${session.roomCode}`}
       />
     );
   }

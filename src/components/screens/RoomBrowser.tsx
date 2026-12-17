@@ -1,5 +1,6 @@
 "use client";
 
+import { MODE_NAMES } from "@/lib/types";
 import { getMap } from "@/lib/maps";
 import { hasOpenSlot, type RoomListing } from "@/lib/rooms/listing";
 import { LobbyChat } from "./LobbyChat";
@@ -114,7 +115,7 @@ export function RoomBrowser({ channelName, nickname, list, chat, busy, error, on
                     </span>
                   </div>
                   <p className="mt-0.5 text-xs text-white/60">
-                    방장 {room.hostName} · {mapName(room.mapId)} · {room.mode === "infection" ? "감염" : "기본"} · 코드 {room.code}
+                    방장 {room.hostName} · {mapName(room.mapId)} · {MODE_NAMES[room.mode]} · 코드 {room.code}
                   </p>
                 </div>
                 <div className="flex items-center gap-3">

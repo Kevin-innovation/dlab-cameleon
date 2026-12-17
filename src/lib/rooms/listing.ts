@@ -1,6 +1,6 @@
 import { MAX_PLAYERS, MIN_PLAYERS, ROOM_NAME_MAX } from "../config";
 import { NICKNAME_MAX } from "../nickname";
-import type { Mode, Phase } from "../types";
+import { MODE_NAMES, type Mode, type Phase } from "../types";
 import { isValidRoomCode } from "./code";
 
 /** What the directory knows about a room; written by its host, read by the room browser. */
@@ -22,7 +22,7 @@ export type RoomListing = {
 export type ListingValidation = { ok: true; listing: RoomListing } | { ok: false; error: string };
 
 const PHASES: Phase[] = ["lobby", "prepare", "hide", "hunt", "reveal", "result"];
-const MODES: Mode[] = ["normal", "infection"];
+const MODES = Object.keys(MODE_NAMES);
 const CHANNEL_ID_MAX = 16;
 const MAP_ID_MAX = 32;
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { camouflageMeter, hunterVisibility, lightLevelAt, materialMatch } from "../camouflage";
+import { camouflageMeter, compactPaint, hunterVisibility, lightLevelAt, materialMatch } from "../camouflage";
 import { blocked, circleHitsBox, moveWithSlide, nearestSurface, probesBlocked, resolveStuck } from "../engine/collision";
-import type { Collider } from "../types";
+import type { Collider, PaintBlob } from "../types";
 
 const BOUNDS = { w: 40, d: 30 };
 const R = 0.26;
@@ -99,6 +99,18 @@ describe("hunterVisibility light factor", () => {
 });
 
 describe("material finish", () => {
+  it("counts only the last visible paint on a repeated spot", () => {
+    const spot = { part: "head" as const, x: 0.5, y: 0.5, r: 0.12, c: "#111111" };
+    const meter = (strokes: PaintBlob[]) => camouflageMeter("#f3f1ea", strokes, spot.c, 0.7, 0.7);
+    expect(meter(Array(140).fill(spot))).toEqual(meter([spot]));
+    expect(meter([spot]).coverage).toBeGreaterThan(0);
+    expect(meter([spot]).coverage).toBeLessThan(10);
+    const other = { ...spot, c: "#ffffff" };
+    expect(meter([spot, other])).toEqual(meter([other]));
+    const strokes = [spot, ...Array(140).fill({ ...other, x: 0.07, y: 0.2 })];
+    expect(meter(compactPaint(strokes))).toEqual(meter(strokes));
+  });
+
   it("rewards a matching roughness and penalises a mismatch by up to 15%", () => {
     expect(materialMatch(0.3, 0.3)).toBe(1);
     expect(materialMatch(0.1, 0.9)).toBe(0);
@@ -117,7 +129,9 @@ describe("pose probes", () => {
     expect(probesBlocked("stand", 4.2, 10, 0, [wall], 0, 1.72)).toBe(false);
     // Spread arms reach 0.5 + 0.2 to the right → into the wall.
     expect(probesBlocked("spread", 4.2, 10, 0, [wall], 0, 1.72)).toBe(true);
-    // Crouching and facing the wall (yaw -π/2 → forward +x): the head probe 0.42 ahead hits it.
+    expect(probesBlocked("spread", 4.2, 10, 0, [wall], 0, 0.86, 0.5)).toBe(false);
+    expect(probesBlocked("spread", 4, 10, 0, [wall], 0, 1.72, 1.3)).toBe(true);
+    // Crouching and facing the wall (yaw -π/2 → forward +x).
     expect(probesBlocked("crouch", 4.3, 10, -Math.PI / 2, [wall], 0, 1.25)).toBe(true);
     // Same spot facing away: clear.
     expect(probesBlocked("crouch", 4.3, 10, Math.PI / 2, [wall], 0, 1.25)).toBe(false);

@@ -76,6 +76,7 @@ export async function connectOnline(opts: {
       fill: WHITE,
       blobs: [],
       camoScore: 0,
+      twin: null,
       presenceAt: 0,
       pose: "stand",
       alive: true,
@@ -112,16 +113,8 @@ export async function connectOnline(opts: {
       // Participant snapshot can be unavailable during reconnect; the initial name stands.
     }
   }, 1500);
-  me.setState("ready", false, true);
-  me.setState("fill", WHITE, true);
-  me.setState("blobs", [], true);
-  me.setState("camoScore", 0, true);
+  // insertCoin seeds new players. Reapplying defaults here erases a returning player's disguise.
   me.setState("presenceAt", Date.now(), false);
-  me.setState("pose", "stand", true);
-  me.setState("x", 4.2, true);
-  me.setState("y", 0, true);
-  me.setState("z", 3.4, true);
-  me.setState("yaw", 0, true);
 
   // The host of a fresh room (creator, or first back after everyone left) seeds the room metadata.
   // Playroom clears state when a room empties, so a stale directory entry can lead a joiner here too.
@@ -165,7 +158,9 @@ export async function connectOnline(opts: {
   });
   RPC.register("door", async (payload, sender) => {
     const id = String(payload?.id ?? "").slice(0, 80);
-    if (!id) return;
+    const room = getState("room") as RoomState | undefined;
+    if (!id || !room || payload?.round !== room.round || payload?.mapId !== room.mapId ||
+        typeof payload?.open !== "boolean" || payload.open === Boolean(room.doors?.[id])) return;
     const now = Date.now();
     if (isHost() && now - (lastDoorAt.get(sender.id) ?? 0) < 260) return;
     lastDoorAt.set(sender.id, now);
@@ -273,7 +268,8 @@ export async function connectOnline(opts: {
       return () => shotListeners.delete(cb);
     },
     callDoor: (id) => {
-      void RPC.call("door", { id }, RPC.Mode.HOST);
+      const room = getState("room") as RoomState | undefined;
+      if (room) void RPC.call("door", { id, open: !room.doors?.[id], round: room.round, mapId: room.mapId }, RPC.Mode.HOST);
     },
     onDoor: (cb) => {
       doorListeners.add(cb);

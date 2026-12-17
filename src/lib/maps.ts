@@ -62,7 +62,7 @@ function daylight(x: number, z: number, w: number, d: number): BoxDef {
 const mansion: GameMap = {
   id: "mansion",
   name: "숨바꼭질 저택",
-  blurb: "무도회장·서재·주방·온실. 커튼 뒤와 어두운 서재를 활용하세요.",
+  blurb: "서재에서 반층 회랑으로 건너가거나 식탁 밑에 누워 보세요.",
   difficulty: "쉬움",
   kind: "indoor",
   lighting: "day",
@@ -95,6 +95,7 @@ const mansion: GameMap = {
       light: 0.3,
       openings: [
         { kind: "door", side: "s", at: 3, width: 1.8 },
+        { kind: "arch", side: "s", at: 8, width: 2.2 },
         { kind: "window", side: "n", at: 14, width: 2, sill: 1.2, height: 1.4 },
       ],
       ceiling: { style: "beams", color: "#5a3f2a", fixtures: [{ x: 29, z: 7, kind: "spot" }, { x: 37, z: 7, kind: "spot", on: false }] },
@@ -116,7 +117,7 @@ const mansion: GameMap = {
       ...MANSION.stairhall,
       wall: HALL_WALL,
       light: 0.5,
-      openings: [{ kind: "door", side: "s", at: 4, width: 1.8 }],
+      openings: [{ kind: "door", side: "s", at: 4, width: 1.8 }, { kind: "arch", side: "s", at: 9.3, width: 2.4 }],
       ceiling: { style: "plaster", color: "#d9cfbc", fixtures: [{ x: 34, z: 17, kind: "pendant" }] },
     },
     {
@@ -154,7 +155,7 @@ const mansion: GameMap = {
   ],
   doors: [],
   gather: { x: 12, z: 9.5 },
-  hunterSpawns: [{ x: 12, z: 8 }],
+  hunterSpawns: [{ x: 12, z: 8 }, { x: 10, z: 8 }, { x: 14, z: 8 }],
   spawns: [
     { x: 4, z: 9 },
     { x: 20, z: 4 },
@@ -166,6 +167,11 @@ const mansion: GameMap = {
     { x: 31.2, z: 19 },
   ],
   boxes: [
+    { x: 39.4, y: 0.75, z: 17.1, w: 4.4, h: 0.3, d: 5.2, color: "#6b4a32", pattern: "wood", collide: true, role: "trim" },
+    // A low gallery bridges the stair landing. Leave a clear opening beneath the dining table.
+    { ...B(37.2, 14.6, 4.3, 0.2, "#916340", { y: 0.9, h: 0.75, collide: true, pattern: "wood" }), role: "trim" },
+    { ...B(19, 23, 7, 2.2, "#4a3626", { y: 0.76, h: 0.24, collide: true, pattern: "wood" }), role: "trim" },
+    ...[19.2, 25.5].flatMap((x) => [23.15, 24.75].map((z) => B(x, z, 0.28, 0.28, "#4a3626", { h: 0.76, collide: true, pattern: "wood" }))),
     daylight(4, -0.5, 3.6, 0.2),
     daylight(12, -0.5, 3.6, 0.2),
     daylight(20, -0.5, 3.6, 0.2),
@@ -189,14 +195,14 @@ const SHED_WALL = { color: "#6f6a5c", pattern: "wood" as Pattern, colors: ["#6f6
  */
 const farm: GameMap = {
   id: "farm",
-  name: "실내 농장",
-  blurb: "햇빛 마당과 어두운 헛간. 건초·울타리·그늘을 활용하세요.",
+  name: "과수원 농장",
+  blurb: "동쪽 과수원과 남쪽 선별장, 헛간을 잇는 수레길입니다.",
   difficulty: "쉬움",
   kind: "outdoor",
   lighting: "day",
   sky: { top: "#5f9fe0", horizon: "#e9efd8", sun: { azimuth: 0.85, elevation: 0.95, color: "#fff2d6", intensity: 1.6 } },
-  w: 42,
-  d: 32,
+  w: 48,
+  d: 36,
   ceiling: 6,
   fog: "#e9efd8",
   floor: "#6f8f3a",
@@ -231,11 +237,14 @@ const farm: GameMap = {
     },
     { id: "coop", x: 28, z: 2, w: 12, d: 7, wall: LOW_FENCE, light: 1, openings: [{ kind: "gap", side: "w", at: 3.5, width: 2 }], ceiling: { open: true } },
     { id: "pen", x: 22, z: 22, w: 8, d: 8, wall: LOW_FENCE, light: 1, openings: [{ kind: "gap", side: "n", at: 4, width: 2.2 }], ceiling: { open: true } },
-    { id: "yard", x: 0, z: 0, w: 42, d: 32, wall: FENCE, light: 1, openings: [{ kind: "gap", side: "s", at: 21, width: 3.6 }], ceiling: { open: true } },
+    { id: "sorting", x: 32, z: 31, w: 13, d: 4.5, wall: SHED_WALL, light: 0.55,
+      openings: [{ kind: "arch", side: "w", at: 2, width: 2.2 }, { kind: "arch", side: "n", at: 10, width: 3 }],
+      ceiling: { style: "beams", height: 3.2, fixtures: [{ x: 38, z: 33, kind: "pendant" }] } },
+    { id: "yard", x: 0, z: 0, w: 48, d: 36, wall: FENCE, light: 1, openings: [{ kind: "gap", side: "s", at: 21, width: 3.6 }], ceiling: { open: true } },
   ],
   doors: [],
   gather: { x: 21, z: 19 },
-  hunterSpawns: [{ x: 21, z: 30.5 }],
+  hunterSpawns: [{ x: 21, z: 30.5 }, { x: 19, z: 30.5 }, { x: 23, z: 30.5 }],
   spawns: [
     { x: 8.5, z: 10 },
     { x: 13.5, z: 6.5 },
@@ -326,7 +335,7 @@ const sewer: GameMap = {
       d: 16,
       wall: MOSS_WALL,
       light: 0.35,
-      openings: [{ kind: "arch", side: "n", at: 12, width: 3 }],
+      openings: [{ kind: "arch", side: "n", at: 12, width: 3 }, { kind: "arch", side: "e", at: 11, width: 2.4 }],
       ceiling: { style: "concrete", color: "#3d423d", height: 2.8, fixtures: [{ x: 6, z: 24, kind: "spot" }, { x: 18, z: 24, kind: "spot", on: false }] },
     },
     {
@@ -357,9 +366,9 @@ const sewer: GameMap = {
   ],
   doors: [],
   gather: { x: 24, z: 17 },
-  hunterSpawns: [{ x: 43, z: 6 }],
+  hunterSpawns: [{ x: 43, z: 6 }, { x: 41, z: 6 }, { x: 45, z: 6 }],
   spawns: [
-    { x: 3, z: 12.5 },
+    { x: 10, z: 5.8 },
     { x: 18, z: 11 },
     { x: 30, z: 4 },
     { x: 4, z: 17 },
@@ -431,12 +440,12 @@ const backrooms: GameMap = {
     { id: "copy", ...BR.copy, wall: OFFICE_WALL, light: 0.5, openings: [{ kind: "door", side: "s", at: 4, width: 1.8 }], ceiling: { style: "tiles", fixtures: fluorescentGrid(BR.copy, 5) } },
     { id: "kitchen", ...BR.kitchen, wall: OFFICE_WALL, light: 0.7, openings: [{ kind: "door", side: "s", at: 4, width: 1.8 }, { kind: "arch", side: "e", at: 4, width: 2 }], ceiling: { style: "tiles", fixtures: fluorescentGrid(BR.kitchen, 5) } },
     { id: "corridorB", ...BR.corridorB, wall: YELLOW_WALL, light: 0.35, openings: [{ kind: "arch", side: "e", at: 2, width: 2.4 }], ceiling: { style: "tiles", fixtures: [{ x: 4, z: 20, kind: "fluorescent" }, { x: 12, z: 20, kind: "fluorescent", on: false }] } },
-    { id: "archive", ...BR.archive, wall: DARK_WALL, light: 0.12, openings: [{ kind: "door", side: "n", at: 3, width: 1.8 }], ceiling: { style: "tiles", fixtures: fluorescentGrid(BR.archive, 6, false) } },
+    { id: "archive", ...BR.archive, wall: DARK_WALL, light: 0.12, openings: [{ kind: "arch", side: "e", at: 4.5, width: 2 }, { kind: "door", side: "n", at: 3, width: 1.8 }], ceiling: { style: "tiles", fixtures: fluorescentGrid(BR.archive, 6, false) } },
     { id: "lounge", ...BR.lounge, wall: YELLOW_WALL, light: 0.6, openings: [{ kind: "door", side: "n", at: 12, width: 1.8 }, { kind: "arch", side: "e", at: 5, width: 2.4 }], ceiling: { style: "tiles", fixtures: [{ x: 5, z: 37, kind: "pendant" }, { x: 11, z: 37, kind: "pendant" }] } },
     { id: "spine", ...BR.spine, wall: YELLOW_WALL, light: 0.55, ceiling: { style: "tiles", fixtures: [{ x: 18, z: 8, kind: "fluorescent" }, { x: 18, z: 20, kind: "fluorescent" }, { x: 18, z: 32, kind: "fluorescent" }, { x: 18, z: 38, kind: "fluorescent", on: false }] } },
     { id: "officeA", ...BR.officeA, wall: OFFICE_WALL, light: 0.75, openings: [{ kind: "arch", side: "w", at: 7, width: 2.4 }, { kind: "door", side: "e", at: 6, width: 1.8 }, { kind: "door", side: "s", at: 10, width: 1.8 }], ceiling: { style: "tiles", fixtures: fluorescentGrid(BR.officeA, 6) } },
     { id: "meeting", ...BR.meeting, wall: OFFICE_WALL, light: 0.95, openings: [{ kind: "window", side: "e", at: 3, width: 3, sill: 0.9, height: 1.5 }, { kind: "window", side: "e", at: 9, width: 3, sill: 0.9, height: 1.5 }, { kind: "door", side: "s", at: 8, width: 1.8 }], ceiling: { style: "tiles", fixtures: fluorescentGrid(BR.meeting, 6) } },
-    { id: "storage", ...BR.storage, wall: DARK_WALL, light: 0.1, openings: [{ kind: "door", side: "s", at: 8, width: 1.8 }], ceiling: { style: "tiles", fixtures: fluorescentGrid(BR.storage, 6, false) } },
+    { id: "storage", ...BR.storage, wall: DARK_WALL, light: 0.1, openings: [{ kind: "arch", side: "w", at: 6, width: 2.2 }, { kind: "door", side: "s", at: 8, width: 1.8 }], ceiling: { style: "tiles", fixtures: fluorescentGrid(BR.storage, 6, false) } },
     { id: "officeB", ...BR.officeB, wall: OFFICE_WALL, light: 0.65, openings: [{ kind: "arch", side: "w", at: 8, width: 2.4 }, { kind: "arch", side: "s", at: 10, width: 2.4 }], ceiling: { style: "tiles", fixtures: fluorescentGrid(BR.officeB, 6) } },
     { id: "breakroom", ...BR.breakroom, wall: YELLOW_WALL, light: 0.7, openings: [{ kind: "arch", side: "s", at: 8, width: 2.4 }], ceiling: { style: "tiles", fixtures: fluorescentGrid(BR.breakroom, 8) } },
     { id: "corridorC", ...BR.corridorC, wall: YELLOW_WALL, light: 0.45, ceiling: { style: "tiles", fixtures: [{ x: 26, z: 32, kind: "fluorescent" }, { x: 38, z: 32, kind: "fluorescent" }, { x: 50, z: 32, kind: "fluorescent" }] } },
@@ -445,7 +454,7 @@ const backrooms: GameMap = {
   ],
   doors: [],
   gather: { x: 8.5, z: 5.5 },
-  hunterSpawns: [{ x: 53.5, z: 9.5 }],
+  hunterSpawns: [{ x: 53.5, z: 9.5 }, { x: 52.2, z: 9.5 }, { x: 54.8, z: 9.5 }],
   spawns: [
     { x: 4, z: 5 },
     { x: 12.5, z: 12.7 },
@@ -457,9 +466,58 @@ const backrooms: GameMap = {
     { x: 52.5, z: 28.5 },
   ],
   boxes: [
+    ...([[4, 18.2, "#3486b9"], [48, 33.8, "#209988"], [48, 30.2, "#b74b4d"], [16.2, 26.5, "#a25492"]] as const).map(([x, z, color]) =>
+      ({ ...B(x - 1.3, z - 0.15, 2.6, 0.3, color, { h: 0.05, collide: false }), role: "decal" as const })),
     // 회의실 창 밖의 "낮 빛": 창 너머에 밝은 발광 패널을 두어 창이 실제로 빛나게 한다.
     { x: 56.5, y: 1.65, z: 3, w: 0.2, h: 1.7, d: 3.6, color: "#fff4cc", emissive: "#fff4cc", emissiveIntensity: 1, collide: false, role: "fixture" },
     { x: 56.5, y: 1.65, z: 9, w: 0.2, h: 1.7, d: 3.6, color: "#fff4cc", emissive: "#fff4cc", emissiveIntensity: 1, collide: false, role: "fixture" },
+  ],
+};
+
+const westWing: GameMap = {
+  ...backrooms,
+  id: "west-wing",
+  name: "서관",
+  blurb: "2~4인용 백룸. 복사실과 문서고를 잇는 짧은 순환로입니다.",
+  difficulty: "보통",
+  w: 20,
+  rooms: backrooms.rooms!.filter((r) => r.x < 20),
+  boxes: backrooms.boxes.filter((b) => b.x < 20),
+  spawns: [...backrooms.spawns.slice(0, 4), { x: 4, z: 14 }, { x: 10, z: 20 }, { x: 18, z: 28 }, { x: 13, z: 38 }],
+  hunterSpawns: [{ x: 18, z: 6 }, { x: 18, z: 4 }, { x: 18, z: 8 }],
+};
+
+const laundry: GameMap = {
+  id: "laundry", name: "야간 세탁소", difficulty: "보통",
+  blurb: "세탁기 창, 줄무늬 빨래와 수건 더미에 몸을 맞춰 보세요.",
+  kind: "indoor", lighting: "fluorescent", ceilingStyle: "tiles",
+  w: 32, d: 26, ceiling: 3.6, fog: "#233548", floor: "#819794", floorPattern: "tiles",
+  rooms: [
+    { id: "wash", x: 0, z: 0, w: 21, d: 19, wall: { ...TILE_WALL, color: "#badbd7", colors: ["#badbd7", "#7fbdbb"] }, light: 0.9,
+      openings: [{ kind: "arch", side: "e", at: 4, width: 3 }, { kind: "arch", side: "e", at: 16, width: 3 },
+        { kind: "door", side: "s", at: 4, width: 2 }, { kind: "arch", side: "s", at: 17, width: 2.4 }],
+      ceiling: { style: "tiles", fixtures: fluorescentGrid({ x: 0, z: 0, w: 21, d: 19 }, 6) } },
+    { id: "dry", x: 21, z: 0, w: 11, d: 19, wall: { ...RED_WALL, colors: ["#c77969", "#9e514b"] }, light: 0.55,
+      openings: [{ kind: "door", side: "s", at: 6, width: 2 }],
+      ceiling: { style: "plaster", fixtures: [{ x: 26, z: 5, kind: "pendant" }, { x: 26, z: 14, kind: "pendant" }] } },
+    { id: "service", x: 0, z: 19, w: 32, d: 7, wall: { ...TILE_WALL, colors: ["#3d556a", "#2b4657"] }, light: 0.3,
+      ceiling: { style: "concrete", fixtures: [{ x: 7, z: 22, kind: "spot" }, { x: 23, z: 22, kind: "spot" }] } },
+  ],
+  gather: { x: 10.5, z: 14.5 }, doors: [],
+  hunterSpawns: [{ x: 10, z: 23 }, { x: 8, z: 23 }, { x: 12, z: 23 }],
+  spawns: [{ x: 10, z: 12 }, { x: 3, z: 3 }, { x: 18, z: 8 }, { x: 4, z: 15 },
+    { x: 27, z: 4 }, { x: 25, z: 16 }, { x: 4, z: 23 }, { x: 29, z: 22 }],
+  boxes: [
+    ...[4, 9].flatMap((z) => [2, 4, 6, 13, 15, 17].map((x) =>
+      B(x, z, 1.9, 1.5, z === 4 ? "#dceeea" : "#68afa9", { h: 2.1, prop: "washer", collide: true }))),
+    ...[7, 12].flatMap((z) => [22.5, 25, 27.5].map((x) =>
+      ({ ...B(x, z, 2.35, 0.24, "#ffd7b8", { h: 2.3, y: 0.5, pattern: "stripes", colors: ["#ffddba", "#cd695a"], collide: false }), role: "trim" as const }))),
+    ...[7, 12].map((z) => ({ ...B(21.2, z, 10.6, 0.22, "#6b7375", { y: 2.8, h: 0.12, collide: false }), role: "trim" as const })),
+    ...[1, 5, 14, 19, 24, 28].map((x, i) => B(x, 24, 2.6, 1.4, "#528e99", {
+      h: i % 2 ? 1.8 : 0.9, collide: true, pattern: "stripes", colors: ["#528e99", "#cce6dc"] })),
+    ...[7, 13, 21].map((x) => B(x, 19.6, 2, 1.2, "#355167", { h: 2.1, collide: true, pattern: "check" })),
+    B(1, 12, 1.6, 5, "#e8a862", { h: 1.1, collide: true, pattern: "wood" }),
+    B(15, 14, 4, 1.6, "#e8a862", { h: 1.1, collide: true, pattern: "wood" }),
   ],
 };
 
@@ -493,6 +551,7 @@ const barrel = (x: number, z: number, color = "#b03a2e", size = 1.3): BoxDef =>
  * `droppedExtraCover` lets the audit script report them.
  */
 function extraCover(map: GameMap): BoxDef[] {
+  if (map.id === "west-wing") return extraCover(backrooms).filter((b) => b.x < 20);
   if (map.id === "backrooms") {
     const sofa = (x: number, z: number, color = "#8c7742") =>
       B(x, z, 3.4, 1.25, color, { h: 0.95, collide: true, prop: "sofa", collider: { w: 3.2, d: 1.12 } });
@@ -647,8 +706,8 @@ function extraCover(map: GameMap): BoxDef[] {
       B(1, 1, 2.4, 1.6, "#141414", { h: 1.1, collide: true }),
       curtain(1.9, 0.9, 0.7, 0.3),
       curtain(5.4, 0.9, 0.7, 0.3),
-      curtain(9.9, 0.9, 0.7, 0.3),
-      curtain(13.4, 0.9, 0.7, 0.3),
+      curtain(9.4, 1.35, 1.4, 0.3),
+      curtain(13.2, 1.35, 1.4, 0.3),
       curtain(17.9, 0.9, 0.7, 0.3),
       curtain(21.4, 0.9, 0.7, 0.3),
       sofa(6, 12.3),
@@ -687,7 +746,6 @@ function extraCover(map: GameMap): BoxDef[] {
       step(33, 15.2, 0.3),
       step(34.4, 15.2, 0.6),
       step(35.8, 15.2, 0.9),
-      { x: 39.4, y: 0.75, z: 17.1, w: 4.4, h: 0.3, d: 5.2, color: "#6b4a32", pattern: "wood", collide: true, role: "trim" },
       // 주방
       B(0.5, 18.5, 5, 0.7, "#e8e8e2", { h: 0.92, collide: true }),
       B(0.5, 31, 6, 0.7, "#e8e8e2", { h: 0.92, collide: true }),
@@ -696,7 +754,6 @@ function extraCover(map: GameMap): BoxDef[] {
       woodChair(4, 26.3),
       woodChair(6.5, 26.3),
       // 식당
-      B(19, 23, 7, 2.2, "#4a3626", { h: 0.78, collide: true, pattern: "wood" }),
       woodChair(19.5, 21.6),
       woodChair(22.5, 21.6),
       woodChair(25.5, 21.6),
@@ -746,6 +803,17 @@ function extraCover(map: GameMap): BoxDef[] {
       stall(13, 9, 0.16, 4),
       crate(11, 4.5, 1, 0.8),
       // 마당: 나무, 건초 더미, 물통, 우물, 수레
+      ...[3, 9, 15, 21, 27].flatMap((z) => tree(43, z)),
+      ...[6, 12, 18, 24].flatMap((z) => tree(45.4, z)),
+      ...hayStack(40.8, 16.5),
+      ...hayStack(9, 32.7),
+      ...hayStack(22, 8),
+      ...hayStack(18, 24),
+      stall(34, 31.5, 4.8, 0.85),
+      crate(39, 34, 1, 1.6),
+      crate(40.2, 34),
+      crate(43, 32.8, 1.3, 1.7),
+      stall(22, 18.6, 3, 0.75),
       ...tree(2, 2.5),
       ...tree(38.5, 12),
       ...tree(2.5, 29),
@@ -815,7 +883,11 @@ function extraCover(map: GameMap): BoxDef[] {
       crate(34, 14.8, 1.1, 0.9),
       // 수로 통로: 물과 연석, 이끼 벽. 소파는 북쪽 벽에 붙인다.
       { x: 12, y: 0.02, z: 32, w: 24, h: 0.04, d: 6, color: "#2f5d5a", collide: false, role: "decal" as const },
-      curb(0.5, 28.6, 23, 0.4),
+      curb(0.5, 28.6, 10, 0.4),
+      curb(13.5, 28.6, 10, 0.4),
+      ...[0.3, 0.6, 0.9, 0.6, 0.3].map((h, i) =>
+        B(7 + i * 1.6, 30.2, 1.6, 3.6, "#607d81", { h, collide: true, pattern: "check", colors: ["#607d81", "#3c545a"] })),
+      { ...B(14.8, 30.7, 12, 0.4, "#e2b452", { h: 0.06, collide: false }), role: "decal" },
       B(18, 22.6, 2.2, 1.2, "#365b78", { h: 1.1, collide: true, pattern: "graffiti", colors: ["#365b78", "#f1c40f"] }),
       B(2.5, 20.4, 3.6, 1.3, "#6a3d4b", { h: 0.95, collide: true, prop: "sofa", collider: { w: 3.38, d: 1.16 } }),
       barrel(14, 21, "#922b21"),
@@ -897,7 +969,7 @@ function withRooms(map: GameMap): GameMap {
 }
 
 /** Every map is authored as rooms at its final size; cover is validated on top of the built walls. */
-export const MAPS: GameMap[] = [mansion, farm, sewer, backrooms].map((m) => clearSpawns(withExtraCover(withRooms(m))));
+export const MAPS: GameMap[] = [mansion, farm, sewer, backrooms, westWing, laundry].map((m) => clearSpawns(withExtraCover(withRooms(m))));
 
 function rotY(x: number, z: number, ang: number) {
   const c = Math.cos(ang);

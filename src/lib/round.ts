@@ -19,9 +19,9 @@ import {
   SCORE_HUNT_WIN,
   SCORE_SURVIVE,
   SCORE_TAG,
+  TAG_RANGE,
 } from "./config";
-import { tagRangeForCamouflage } from "./camouflage";
-import { BODY_SCALE, effectiveBodySize, type PlayerSnap, type RoomState, type SystemMessage } from "./types";
+import { POSES, MODE_NAMES, BODY_SCALE, effectiveBodySize, type GameMap, type PlayerSnap, type RoomState, type SystemMessage } from "./types";
 
 export function emptyRoom(): RoomState {
   return {
@@ -88,7 +88,7 @@ export type RoomConfigPatch = Partial<
 
 const PHASES: RoomState["phase"][] = ["lobby", "prepare", "hide", "hunt", "reveal", "result"];
 const SYSTEM_KINDS: SystemMessage["kind"][] = ["host", "join", "leave", "kick", "info"];
-const MODES: RoomState["mode"][] = ["normal", "infection"];
+const MODES = Object.keys(MODE_NAMES);
 const HUNTER_MODES: RoomState["hunterMode"][] = ["random", "human", "ai"];
 
 function bounded(value: unknown, fallback: number, min: number, max: number) {
@@ -159,6 +159,7 @@ export function sanitizeRoom(input: RoomState): RoomState {
     hunterIds: safeIds(source.hunterIds, 3),
     hunterPlayerId: typeof source.hunterPlayerId === "string" ? source.hunterPlayerId.slice(0, 80) : undefined,
     caughtIds: safeIds(source.caughtIds, 8),
+    roundStartScores: source.roundStartScores && typeof source.roundStartScores === "object" ? source.roundStartScores : undefined,
     scores: source.scores && typeof source.scores === "object" ? source.scores : {},
     missed: source.missed && typeof source.missed === "object" ? source.missed : {},
     missedShown: source.missedShown && typeof source.missedShown === "object" ? source.missedShown : {},
@@ -208,7 +209,7 @@ export function claimHost(room: RoomState, hostId: string, hostName: string, now
 export function reconcileRoomPlayers(room: RoomState, players: PlayerSnap[]) {
   const active = new Set(players.map((player) => player.id));
   const hunterIds = room.hunterIds.filter((id) => active.has(id));
-  const caughtIds = room.caughtIds.filter((id) => active.has(id));
+  const caughtIds = isSearchRace(room) ? room.caughtIds : room.caughtIds.filter((id) => active.has(id));
   const ammo = Object.fromEntries(Object.entries(room.ammo ?? {}).filter(([id]) => active.has(id)));
   if (
     hunterIds.length === room.hunterIds.length &&
@@ -234,6 +235,13 @@ export function hunterCountFor(n: number, requested: number) {
   return Math.max(1, Math.min(requested, Math.max(1, Math.floor(n / 4)), n - 1));
 }
 
+export function roleSpawn(map: GameMap, room: RoomState, id: string) {
+  const hunter = room.hunterIds.includes(id);
+  const ids = hunter ? room.hunterIds : room.participantIds.filter((pid) => !room.hunterIds.includes(pid));
+  const points = hunter ? map.hunterSpawns : map.spawns;
+  return points[Math.max(0, ids.indexOf(id)) % points.length];
+}
+
 export function canStartRound(room: RoomState, players: PlayerSnap[]) {
   return room.phase === "lobby" && players.length >= 2 && players.every((player) => player.ready);
 }
@@ -246,12 +254,16 @@ export function beginRound(
   if (playerIds.length < 2) return prev;
   const ids = shuffle(playerIds);
   const hc = hunterCountFor(ids.length, prev.hunterCount || 1);
-  let hunterIds = ids.slice(0, hc);
+  // Avoid consecutive turns as seeker when the lobby has enough replacements.
+  const fresh = ids.filter((id) => !prev.hunterIds.includes(id));
+  let hunterIds = fresh.length >= hc ? fresh.slice(0, hc) : ids.slice(0, hc);
   const fixedHunter = prev.hunterPlayerId && playerIds.includes(prev.hunterPlayerId) ? prev.hunterPlayerId : undefined;
   if (fixedHunter && prev.hunterMode === "human") {
     hunterIds = [fixedHunter, ...ids.filter((id) => id !== fixedHunter)].slice(0, hc);
   } else if (fixedHunter && prev.hunterMode === "ai") {
-    hunterIds = ids.filter((id) => id !== fixedHunter).slice(0, hc);
+    const candidates = ids.filter((id) => id !== fixedHunter);
+    const rested = candidates.filter((id) => !prev.hunterIds.includes(id));
+    hunterIds = (rested.length >= hc ? rested : candidates).slice(0, hc);
     if (hunterIds.length < hc) hunterIds.push(fixedHunter);
   }
   const scores = { ...prev.scores };
@@ -264,9 +276,13 @@ export function beginRound(
   return {
     ...prev,
     phase: "prepare",
+    imprints: undefined,
+    passed: [],
+    clueEndsAt: undefined,
     round: prev.round + 1,
+    roundStartScores: scores,
     phaseEndsAt: now + (prev.prepareTime || DEFAULT_PREPARE) * 1000,
-    hunterIds,
+    hunterIds: isSearchRace(prev) ? [] : hunterIds,
     participantIds: ids,
     caughtIds: [],
     missed: {},
@@ -288,21 +304,52 @@ export function isParticipant(room: RoomState, id: string) {
   return room.participantIds.includes(id);
 }
 
+export function isSearchRace(room: RoomState) {
+  return room.mode === "race" || room.mode === "clue";
+}
+
+export function activeClue(room: RoomState) {
+  return room.participantIds.find((id) => room.imprints?.[id] && !room.caughtIds.includes(id) && !room.passed?.includes(id));
+}
+
+export function withImprints(room: RoomState, players: PlayerSnap[]) {
+  if ((room.phase !== "hide" && room.phase !== "hunt") || (!isSearchRace(room) && room.mode !== "twin")) return players;
+  const all = [...players];
+  const clue = room.mode === "clue" ? activeClue(room) : undefined;
+  for (const p of players) {
+    if (!isParticipant(room, p.id) || room.caughtIds.includes(p.id)) continue;
+    const copy = room.mode === "twin"
+      ? (hiderAlive(room, p.id) && p.twin?.round === room.round ? p.twin : undefined)
+      : (room.mode !== "clue" || p.id === clue) ? room.imprints?.[p.id] : undefined;
+    if (!copy || ![copy.x, copy.y, copy.z, copy.yaw].every(Number.isFinite)
+      || !POSES.some((pose) => pose.id === copy.pose) || typeof copy.fill !== "string" || !/^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/i.test(copy.fill)) continue;
+    all.push({ ...p, x: copy.x, y: copy.y, z: copy.z, yaw: copy.yaw, pose: copy.pose, fill: copy.fill,
+      id: "copy:" + p.id, moving: false, shootSeq: 0 });
+  }
+  return all;
+}
+
 export function roleOf(room: RoomState, id: string): PlayerSnap["role"] {
   if (room.phase === "lobby") return "spectator";
   if (!isParticipant(room, id)) return "spectator";
-  if (room.hunterIds.includes(id)) return "hunter";
-  if (room.caughtIds.includes(id) && room.mode === "normal") return "spectator";
-  if (room.caughtIds.includes(id) && room.mode === "infection") return "hunter";
+  if (isHunter(room, id)) return "hunter";
+  if (room.caughtIds.includes(id)) return "spectator";
   return "hider";
 }
 
 export function isHunter(room: RoomState, id: string) {
+  if (isSearchRace(room)) return room.phase === "hunt" && isParticipant(room, id);
   if (room.hunterIds.includes(id)) return true;
   return room.mode === "infection" && room.caughtIds.includes(id);
 }
 
-export function hiderAlive(room: RoomState, id: string) {
+export function hiderAlive(room: RoomState, id: string): boolean {
+  if (id.startsWith("copy:")) {
+    const owner = id.slice(5);
+    if (room.mode === "twin") return room.participantIds.includes(owner) && !room.hunterIds.includes(owner) && !room.caughtIds.includes(owner);
+    return isSearchRace(room) && !!room.imprints?.[owner] && !room.caughtIds.includes(owner)
+      && (room.mode !== "clue" || activeClue(room) === owner);
+  }
   if (!isParticipant(room, id)) return false;
   if (isHunter(room, id)) return false;
   return !room.caughtIds.includes(id);
@@ -310,9 +357,9 @@ export function hiderAlive(room: RoomState, id: string) {
 
 /** Ghosts drift through walls, are translucent and cannot be tagged: late joiners and caught hiders. */
 export function isGhost(room: RoomState, id: string) {
-  if (room.phase === "lobby") return false;
+  if (room.phase === "lobby" || id.startsWith("copy:")) return false;
   if (!isParticipant(room, id)) return true;
-  return room.phase === "hunt" && room.mode === "normal" && room.caughtIds.includes(id) && !isHunter(room, id);
+  return room.phase === "hunt" && !isSearchRace(room) && room.mode !== "infection" && room.caughtIds.includes(id) && !isHunter(room, id);
 }
 
 export function huntersHaveAmmo(room: RoomState, players: PlayerSnap[]) {
@@ -329,13 +376,16 @@ export function processFire(
   lineOfSight = true,
 ): { room: RoomState; tagged?: PlayerSnap; empty?: boolean } {
   if (room.phase !== "hunt") return { room };
+  if (now >= room.phaseEndsAt || (room.mode === "clue" && now >= (room.clueEndsAt ?? Infinity))) return { room: tickRoom(room, players, now) };
   if (!isHunter(room, hunterId)) return { room };
   const left = room.ammo[hunterId] ?? 0;
-  if (room.ammoEnabled && left <= 0) return { room, empty: true };
+  if (!isSearchRace(room) && room.ammoEnabled && left <= 0) return { room, empty: true };
 
   let next: RoomState = { ...room };
   let tagged: PlayerSnap | undefined;
-  const target = targetId ? players.find((p) => p.id === targetId) : undefined;
+  const targets = withImprints(room, players);
+  const target = targetId ? targets.find((p) => p.id === targetId) : undefined;
+  const ownerId = targetId.startsWith("copy:") ? targetId.slice(5) : targetId;
 
   if (targetId) {
     const hunter = players.find((p) => p.id === hunterId);
@@ -343,18 +393,17 @@ export function processFire(
     if (
       hunter &&
       best &&
-      hiderAlive(next, best.id) &&
+      ownerId !== hunterId && hiderAlive(next, best.id) &&
       lineOfSight &&
-      Math.hypot(best.x - hunter.x, best.z - hunter.z) <= tagRangeForCamouflage(best.camoScore)
+      Math.hypot(best.x - hunter.x, best.y - hunter.y, best.z - hunter.z) <= TAG_RANGE
     ) {
-      const caughtIds = next.caughtIds.includes(best.id)
-        ? next.caughtIds
-        : [...next.caughtIds, best.id];
+      const caughtIds = [...next.caughtIds, ownerId];
       const scores = { ...next.scores };
-      scores[hunterId] = (scores[hunterId] ?? 0) + SCORE_TAG;
-      tagged = best;
+      const bonus = isSearchRace(room) ? Math.min(40, Math.ceil((room.phaseEndsAt - now) / 1000 / room.huntTime * 40)) : 0;
+      scores[hunterId] = (scores[hunterId] ?? 0) + SCORE_TAG + bonus;
+      tagged = players.find((p) => p.id === ownerId);
       const entry = {
-        id: best.id,
+        id: ownerId,
         by: hunterId,
         name: best.name,
         byName: hunter.name,
@@ -373,6 +422,8 @@ export function processFire(
     }
   }
 
+  if (isSearchRace(room)) return { room: tagged ? advanceSearch(next, players, now) : room, tagged };
+
   if (room.ammoEnabled) {
     // Original rules: a hit restores a round, a miss costs one, and shooting at a
     // running hider is free either way (chasing must not be punished).
@@ -388,6 +439,17 @@ export function processFire(
     next = finishRound(next, "hiders", players, now);
   }
   return { room: next, tagged };
+}
+
+function advanceSearch(room: RoomState, players: PlayerSnap[], now: number): RoomState {
+  const left = room.participantIds.filter((id) => room.imprints?.[id] && !room.caughtIds.includes(id) && !room.passed?.includes(id));
+  if (!left.length || now >= room.phaseEndsAt || players.filter((p) => isParticipant(room, p.id)).length < 2) {
+    const scores = { ...room.scores };
+    for (const id of [...(room.passed ?? []), ...left]) scores[id] = (scores[id] ?? 0) + SCORE_SURVIVE;
+    return { ...room, phase: "reveal", phaseEndsAt: now + room.revealTime * 1000, scores };
+  }
+  if (room.mode !== "clue") return room;
+  return { ...room, clueEndsAt: now + Math.floor((room.phaseEndsAt - now) / left.length) };
 }
 
 export function finishRound(
@@ -410,12 +472,16 @@ export function finishRound(
     for (const id of room.hunterIds) scores[id] = (scores[id] ?? 0) + SCORE_HUNT_WIN;
   }
   // Missed Spot points earned during the hunt join the round score for everyone who earned them.
+  const missed: Record<string, number> = {};
   for (const [id, points] of Object.entries(room.missed ?? {})) {
-    if (points > 0) scores[id] = (scores[id] ?? 0) + Math.round(points * payout(id));
+    if (points <= 0) continue;
+    missed[id] = Math.round(points * payout(id));
+    scores[id] = (scores[id] ?? 0) + missed[id];
   }
   return {
     ...room,
     phase: "reveal",
+    missed,
     winner,
     phaseEndsAt: now + (room.revealTime || REVEAL_TIME) * 1000,
     scores,
@@ -423,14 +489,33 @@ export function finishRound(
 }
 
 export function tickRoom(room: RoomState, players: PlayerSnap[], now: number): RoomState {
-  if ((room.phase === "prepare" || room.phase === "hide" || room.phase === "hunt") && !players.some((p) => isHunter(room, p.id))) {
+  if (!isSearchRace(room) && (room.phase === "prepare" || room.phase === "hide" || room.phase === "hunt") && !players.some((p) => isHunter(room, p.id))) {
     return finishRound(room, "hiders", players, now);
   }
   if (room.phase === "prepare" && now >= room.phaseEndsAt) {
     return { ...room, phase: "hide", phaseEndsAt: now + room.hideTime * 1000 };
   }
   if (room.phase === "hide" && now >= room.phaseEndsAt) {
-    return { ...room, phase: "hunt", phaseEndsAt: now + room.huntTime * 1000 };
+    const hunt: RoomState = { ...room, phase: "hunt", phaseEndsAt: now + room.huntTime * 1000 };
+    if (!isSearchRace(room)) return hunt;
+    const imprints = Object.fromEntries(players.filter((p) => isParticipant(room, p.id)).map(({ id, x, y, z, yaw, pose, fill }) =>
+      [id, { x, y, z, yaw, pose, fill }]));
+    return advanceSearch({ ...hunt, imprints }, players, now);
+  }
+  if (room.phase === "hunt" && isSearchRace(room)) {
+    const offline = room.participantIds.filter((id) => room.imprints?.[id] && !room.caughtIds.includes(id)
+      && !room.passed?.includes(id) && !players.some((player) => player.id === id));
+    if (offline.length) {
+      const imprints = { ...room.imprints };
+      for (const id of offline) delete imprints[id];
+      return advanceSearch({ ...room, imprints }, players, now);
+    }
+    const target = activeClue(room);
+    if (room.mode === "clue" && target && now >= (room.clueEndsAt ?? Infinity)) {
+      return advanceSearch({ ...room, passed: [...(room.passed ?? []), target] }, players, now);
+    }
+    return now >= room.phaseEndsAt || !target || players.filter((p) => isParticipant(room, p.id)).length < 2
+      ? advanceSearch(room, players, now) : room;
   }
   if (room.phase === "hunt" && now >= room.phaseEndsAt) {
     const any = players.some((p) => hiderAlive(room, p.id));
@@ -450,6 +535,9 @@ export function tickRoom(room: RoomState, players: PlayerSnap[], now: number): R
     return {
       ...room,
       phase: "lobby",
+      imprints: undefined,
+      passed: [],
+      clueEndsAt: undefined,
       winner: undefined,
       hunterIds: [],
       caughtIds: [],

@@ -2,7 +2,9 @@ export type Pose = "stand" | "crouch" | "sit" | "lie" | "stretch" | "ball" | "st
 
 export type Phase = "lobby" | "prepare" | "hide" | "hunt" | "reveal" | "result";
 
-export type Mode = "normal" | "infection";
+export const MODE_NAMES = { normal: "기본", infection: "감염", twin: "분신전", race: "동시 수색", clue: "색 단서전" } as const;
+export type Mode = keyof typeof MODE_NAMES;
+export type Imprint = Pick<PlayerSnap, "x" | "y" | "z" | "yaw" | "pose" | "fill">;
 
 export type HunterMode = "random" | "human" | "ai";
 
@@ -33,6 +35,7 @@ export type PropKind =
   | "plant"
   | "floorLamp"
   | "painting"
+  | "washer"
   | "barrel"
   | "bookshelf";
 
@@ -53,6 +56,8 @@ export type PaintBlob = {
   part: BodyPart;
   tx?: number;
   ty?: number;
+  /** Older strokes, flattened once on the first remaining segment. */
+  undercoat?: Partial<Record<BodyPart, string>>;
 };
 
 /** What a generated box is for; drives rendering (glass, emissive ceilings) and audits. */
@@ -199,7 +204,11 @@ export type RoomState = {
   hunterMode: HunterMode;
   hunterPlayerId?: string;
   caughtIds: string[];
+  imprints?: Record<string, Imprint>;
+  clueEndsAt?: number;
+  passed?: string[];
   scores: Record<string, number>;
+  roundStartScores?: Record<string, number>;
   /** Missed Spot points this round (live, host-flushed every few seconds). */
   missed: Record<string, number>;
   /** Snapshot of `missed` refreshed every 30s: what hunters are allowed to see. */
@@ -241,6 +250,7 @@ export type PlayerSnap = {
   fill: string;
   blobs: PaintBlob[];
   camoScore?: number;
+  twin?: Imprint & { round: number };
   presenceAt?: number;
   role: Role;
   alive: boolean;

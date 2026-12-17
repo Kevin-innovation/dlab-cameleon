@@ -31,7 +31,7 @@ const names = (page) => page.$$eval('aside ul[aria-label="참가자"] li', (els)
 const joinByCode = async (page, code) => {
   await page.click("button:has-text('코드로 참가')");
   await page.fill("input[name=roomCode]", code);
-  await page.click("form button[type=submit]:has-text('입장')");
+  await page.click("form:has(input[name=roomCode]) button[type=submit]");
   await inLobby(page);
 };
 
@@ -44,10 +44,10 @@ const joinByCode = async (page, code) => {
     await a.click("button:has-text('방 만들기')");
     await a.fill("input[name=roomName]", roomName);
     await a.click('[role=radiogroup] [role=radio]:has-text("4")');
-    await a.click("form button[type=submit]");
+    await a.click("form:has(input[name=roomName]) button[type=submit]");
     await inLobby(a);
     const code = (await a.$eval('button[title="초대 링크 복사"]', (e) => e.textContent.trim())).replace(/복사.*$/, "").trim();
-    check("host created room", /^[A-Z0-9]{8}$/.test(code), `${roomName} ${code}`);
+    check("host created room", /^[A-Z0-9]{8}$/.test(code), roomName);
 
     // 2. Guest joins by code; both see two names, guest sees the crown on the host.
     const b = await open(browser, "손님B");
@@ -57,6 +57,19 @@ const joinByCode = async (page, code) => {
     check("guest sees host + self", bNames.length === 2 && bNames.some((n) => n.includes("방장A")) && bNames.some((n) => n.includes("손님B")), bNames.join(" | "));
     check("guest sees crown on host", bNames.some((n) => n.includes("👑") && n.includes("방장A")));
     check("host sees 2/4", (await names(a)).length === 2);
+
+    // Both players request the same closed door before the update reaches the other tab.
+    const door = await a.evaluate(() => window.__camelonWorld.map.doors[0]);
+    const pair = [a, b];
+    await Promise.all(pair.map((page) => page.evaluate((d) => {
+      window.__camelonWorld.setLocal(d.x + Number(d.along === "z"), d.z + Number(d.along === "x"), 0);
+    }, door)));
+    await a.waitForFunction((d) => window.__camelonSession.players().every((p) =>
+      Math.hypot(p.get("x") - d.x, p.get("z") - d.z) < 2), door);
+    await Promise.all(pair.map((page) => page.evaluate((id) => window.__camelonSession.callDoor(id), door.id)));
+    await sleep(1500);
+    const states = await Promise.all(pair.map((page) => page.evaluate((id) => window.__camelonSession.getRoom().doors[id], door.id)));
+    check("simultaneous open leaves door open on both clients", states.every(Boolean));
 
     // 3. Third player joins from the room list.
     const c = await open(browser, "손님C");
@@ -76,13 +89,32 @@ const joinByCode = async (page, code) => {
     // 5. Round with a late joiner: D enters during hide and must spectate.
     for (const p of [a, b]) await p.click('aside button:has-text("준비")');
     await a.fill("input[name=prepareTime]", "3");
-    await a.fill("input[name=hideTime]", "25");
-    await a.fill("input[name=huntTime]", "40");
+    await a.fill("input[name=hideTime]", "30");
+    await a.fill("input[name=huntTime]", "60");
     await a.waitForSelector("button:has-text('라운드 시작'):not([disabled])", { timeout: 20000 });
     await a.click("button:has-text('라운드 시작')");
-    await sleep(6000);
+    await b.waitForFunction(() => window.__camelonSession.getRoom().phase === "hide");
+    const guest = await b.evaluate(() => {
+      const s = window.__camelonSession;
+      window.__camelonWorld.setLocal(10, 9, 1);
+      s.me().set("fill", "#ff1122", true);
+      s.me().set("pose", "sit", true);
+      return s.myId();
+    });
+    await a.waitForFunction((id) => window.__camelonSession.players().find((p) => p.id === id)?.get("x") === 10, guest);
+    await b.reload({ waitUntil: "domcontentloaded" });
+    await b.waitForFunction(() => window.__camelonWorld && window.__camelonSession?.getRoom().phase === "hide");
+    await sleep(1200);
+    check("reconnected player keeps identity, position and disguise", await b.evaluate((id) => {
+      const s = window.__camelonSession;
+      const me = s.me();
+      return s.myId() === id && s.getRoom().participantIds.includes(id) && me.get("x") === 10 &&
+        me.get("z") === 9 && me.get("pose") === "sit" && me.get("fill") === "#ff1122";
+    }, guest));
     const d = await open(browser, "늦은D");
-    await joinByCode(d, code).catch(() => {});
+    await d.click("button:has-text('코드로 참가')");
+    await d.fill("input[name=roomCode]", code);
+    await d.click("form:has(input[name=roomCode]) button[type=submit]");
     const spectating = await d.waitForSelector("text=관전 중", { timeout: 30000 }).then(() => true).catch(() => false);
     check("late joiner spectates", spectating);
     const hunting = await b.waitForSelector("text=수색 중", { timeout: 40000 }).then(() => true).catch(() => false);
@@ -96,8 +128,10 @@ const joinByCode = async (page, code) => {
     const dHost = await d.evaluate(() => window.__camelonSession?.isHost() ?? null);
     const hostName = await b.evaluate(() => window.__camelonSession?.getRoom().hostName ?? "");
     check("host succession after host leaves", bHost === true || dHost === true, `B:${bHost} D:${dHost} hostName:${hostName}`);
-    const stillRunning = await b.evaluate(() => window.__camelonSession?.getRoom().phase);
-    check("round keeps running after host left", stillRunning === "hunt" || stillRunning === "hide", stillRunning);
+    // Only B played the round. D is spectating, so either the last hunter or the last hider left.
+    const afterExit = await b.evaluate(() => window.__camelonSession.getRoom());
+    check("round ends when one team leaves", ["reveal", "result"].includes(afterExit.phase)
+      && afterExit.winner === (afterExit.hunterIds.includes(guest) ? "hunters" : "hiders"), afterExit.phase);
 
     // 7. Everyone leaves; the listing disappears.
     for (const p of [b, d]) await p.evaluate(() => window.__camelonSession?.leave()).catch(() => {});

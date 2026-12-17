@@ -268,9 +268,9 @@ export const PROBE_RADIUS = 0.2;
 export function poseProbes(pose: string): [number, number][] {
   if (pose === "spread") return [[-0.5, 0], [0.5, 0]];
   if (pose === "stick") return [[-0.38, 0], [0.38, 0]];
-  if (pose === "lean") return [[-0.6, 0]];
+  if (pose === "lean") return [[-0.65, 0]];
   // Bent poses: head/legs straight ahead plus the hands, which sit ahead and to the sides.
-  if (pose === "crouch") return [[-0.18, 0], [0.18, 0], [0, 0.5], [-0.32, 0.36], [0.32, 0.36]];
+  if (pose === "crouch") return [[0, -0.15], [-0.18, 0], [0.18, 0], [0, 0.5], [-0.32, 0.36], [0.32, 0.36]];
   if (pose === "sit") return [[-0.18, 0], [0.18, 0], [0, 0.56]];
   if (pose === "huddle") return [[-0.18, 0], [0.18, 0], [0, 0.45], [-0.3, 0.36], [0.3, 0.36]];
   if (pose === "ball") return [[0, 0.26], [-0.3, 0.2], [0.3, 0.2]];
@@ -283,19 +283,19 @@ export function poseProbes(pose: string): [number, number][] {
  * Movement may never increase this, which lets a body already touching a wall slide away
  * from it but not sink further in.
  */
-export function probePenetration(pose: string, x: number, z: number, yaw: number, boxes: Collider[], feetY: number, headY: number) {
+export function probePenetration(pose: string, x: number, z: number, yaw: number, boxes: Collider[], feetY: number, headY: number, scale = 1) {
   const rx = Math.cos(yaw);
   const rz = -Math.sin(yaw);
   const fx = -Math.sin(yaw);
   const fz = -Math.cos(yaw);
   let worst = 0;
   for (const [side, ahead] of poseProbes(pose)) {
-    const px = x + rx * side + fx * ahead;
-    const pz = z + rz * side + fz * ahead;
+    const px = x + (rx * side + fx * ahead) * scale;
+    const pz = z + (rz * side + fz * ahead) * scale;
     for (const b of boxes) {
       if (!yHitsBox(feetY, headY, b)) continue;
       const surface = closestSurface(px, pz, b);
-      const depth = surface.inside ? PROBE_RADIUS + surface.dist : PROBE_RADIUS - surface.dist;
+      const depth = surface.inside ? PROBE_RADIUS * scale + surface.dist : PROBE_RADIUS * scale - surface.dist;
       if (depth > worst) worst = depth;
     }
   }
@@ -303,13 +303,13 @@ export function probePenetration(pose: string, x: number, z: number, yaw: number
 }
 
 /** True when any extra probe of `pose` at (x, z, yaw) sits in a solid. */
-export function probesBlocked(pose: string, x: number, z: number, yaw: number, boxes: Collider[], feetY: number, headY: number) {
+export function probesBlocked(pose: string, x: number, z: number, yaw: number, boxes: Collider[], feetY: number, headY: number, scale = 1) {
   const rx = Math.cos(yaw);
   const rz = -Math.sin(yaw);
   const fx = -Math.sin(yaw);
   const fz = -Math.cos(yaw);
   for (const [side, ahead] of poseProbes(pose)) {
-    if (blockedByBoxes(x + rx * side + fx * ahead, z + rz * side + fz * ahead, PROBE_RADIUS, boxes, feetY, headY)) return true;
+    if (blockedByBoxes(x + (rx * side + fx * ahead) * scale, z + (rz * side + fz * ahead) * scale, PROBE_RADIUS * scale, boxes, feetY, headY)) return true;
   }
   return false;
 }
