@@ -6,7 +6,7 @@ import { FOOTPRINT_EVERY_MS, FOOTPRINT_FADE_MS, GRAVITY, JUMP_SPEED, LOOK_SENS, 
 import { BOX_COLLIDE_OUTSET, DOOR_OPEN_ANGLE, doorColliders, getMap, mapColliders } from "../maps";
 import type { BodyPart, BoxDef, Collider, DoorDef, GameMap, PaintBlob, PlayerSnap, Pose, PropKind, RoomState } from "../types";
 import { isSearchRace, hiderAlive, isGhost, isHunter } from "../round";
-import { BODY_PARTS, BODY_SCALE, effectiveBodySize, type BodySize } from "../types";
+import { BODY_PARTS, BODY_SCALE, effectiveBodySize, isCubePose, type BodySize } from "../types";
 import { PAINT_GRID, quantizeRgb, type PartCells } from "../camouflage";
 import { ceilingAt } from "../ceiling";
 import {
@@ -919,6 +919,19 @@ export class GameWorld {
     return this.cling !== null;
   }
 
+  /** Surface finish (roughness 0..1) of the wall the player clings to, or null. */
+  clingRoughness(): number | null {
+    const cling = this.cling;
+    if (!cling) return null;
+    const origin = new THREE.Vector3(this.localX, this.localY + 1, this.localZ);
+    const dir = new THREE.Vector3(cling.axis === "x" ? -cling.sign : 0, 0, cling.axis === "z" ? -cling.sign : 0);
+    const ray = new THREE.Raycaster(origin, dir, 0, 1);
+    const hit = ray.intersectObjects(this.mapGroup.children, true)[0];
+    const mesh = hit?.object as THREE.Mesh | undefined;
+    const mat = (Array.isArray(mesh?.material) ? mesh?.material[0] : mesh?.material) as THREE.MeshStandardMaterial | undefined;
+    return typeof mat?.roughness === "number" ? Math.max(0, Math.min(1, mat.roughness)) : null;
+  }
+
   toggleHunterView() {
     this.hunterTps = !this.hunterTps;
     return this.hunterTps;
@@ -935,7 +948,7 @@ export class GameWorld {
       this.exitCling();
       return false;
     }
-    if (pose === "lie" || pose === "ball") return false;
+    if (pose === "lie" || pose === "ball" || isCubePose(pose)) return false;
     // The map boundary keeps normal movement a little inside the room, so its
     // rendered wall can be more than the body radius away from the player.
     // C should still reach that wall and snap the player onto its surface.
@@ -1919,7 +1932,7 @@ export class GameWorld {
     const rig = this.players.get(myId);
     if (!rig) return null;
     const hits = this.raycaster.intersectObject(rig.body, true);
-    const hit = hits.find((h) => h.uv && (h.object as THREE.Mesh).userData?.part);
+    const hit = hits.find((h) => h.uv && h.object.visible && (h.object as THREE.Mesh).userData?.part);
     if (!hit?.uv) return null;
     const part = hit.object.userData.part as BodyPart;
     return uvPaint(rig, hit.uv.x, hit.uv.y, brush / 220, color, part);
@@ -1940,7 +1953,7 @@ export class GameWorld {
     const rig = this.players.get(myId);
     if (!rig) return null;
     const hits = this.raycaster.intersectObject(rig.body, true);
-    const hit = hits.find((h) => h.uv && (h.object as THREE.Mesh).userData?.part);
+    const hit = hits.find((h) => h.uv && h.object.visible && (h.object as THREE.Mesh).userData?.part);
     if (!hit?.uv) return null;
     const part = hit.object.userData.part as BodyPart;
     return extendPaint(rig, blobs, hit.uv.x, hit.uv.y, brush / 220, color, part, dragging, mirror);
@@ -1952,7 +1965,7 @@ export class GameWorld {
     this.raycaster.setFromCamera(this.pointer, this.camera);
     const rig = this.players.get(myId);
     if (!rig) return null;
-    const hit = this.raycaster.intersectObject(rig.body, true).find((h) => (h.object as THREE.Mesh).userData?.part);
+    const hit = this.raycaster.intersectObject(rig.body, true).find((h) => h.object.visible && (h.object as THREE.Mesh).userData?.part);
     return (hit?.object.userData.part as BodyPart | undefined) ?? null;
   }
 
@@ -1978,7 +1991,10 @@ export class GameWorld {
     const cells: PartCells = {};
     const samples: string[] = [];
     const point = new THREE.Vector3();
-    for (const part of BODY_PARTS) {
+    const cube = isCubePose(rig.pose);
+    // The cube shows the torso texture on all six faces: project onto the face turned to the camera.
+    const camLocal = cube ? rig.parts.torso.mesh.worldToLocal(camera.getWorldPosition(new THREE.Vector3())) : null;
+    for (const part of cube ? (["torso"] as const) : BODY_PARTS) {
       const mesh = rig.parts[part].mesh;
       const geo = mesh.geometry;
       if (!geo.boundingBox) geo.computeBoundingBox();
@@ -1988,8 +2004,10 @@ export class GameWorld {
       for (let row = 0; row < PAINT_GRID; row++) {
         const y = box.max.y - (row + 0.5) / PAINT_GRID * (box.max.y - box.min.y);
         for (let col = 0; col < PAINT_GRID; col++) {
-          const theta = (col + 0.5) / PAINT_GRID * Math.PI * 2;
-          point.set(-radius * Math.cos(theta), y, radius * Math.sin(theta)).applyMatrix4(mesh.matrixWorld).project(camera);
+          const u = (col + 0.5) / PAINT_GRID;
+          if (camLocal) point.copy(boxFacePoint(camLocal, u, y, box.max.x));
+          else point.set(-radius * Math.cos(u * Math.PI * 2), y, radius * Math.sin(u * Math.PI * 2));
+          point.applyMatrix4(mesh.matrixWorld).project(camera);
           if (Math.abs(point.x) > 1 || Math.abs(point.y) > 1 || point.z > 1) {
             out.push("");
             continue;
@@ -2035,7 +2053,7 @@ export class GameWorld {
     const meshes: THREE.Mesh[] = [];
     for (const [id, rig] of this.players) {
       if (id === myId || id === "copy:" + myId || !rig.group.visible || !hiderAlive(room, id)) continue;
-      for (const part of Object.values(rig.parts)) meshes.push(part.mesh);
+      for (const part of Object.values(rig.parts)) if (part.mesh.visible) meshes.push(part.mesh);
     }
     if (clientX !== undefined && clientY !== undefined) this.setPointer(clientX, clientY);
     else this.pointer.set(0, 0);
@@ -2065,7 +2083,7 @@ export class GameWorld {
     if (!hunter || !target) return false;
     const point = new THREE.Vector3();
     for (const part of Object.values(target.parts)) {
-      if (this.clearTo(hunter, part.mesh.getWorldPosition(point))) return true;
+      if (part.mesh.visible && this.clearTo(hunter, part.mesh.getWorldPosition(point))) return true;
     }
     return false;
   }
@@ -2251,10 +2269,21 @@ function isAxisAligned(box: Collider) {
   return Math.abs(turns - Math.round(turns)) < 0.02;
 }
 
+/**
+ * Point of a centred box (half size `h`) at face-u `u` and height `y`, on whichever side face
+ * looks at `eye` (local space). Follows BoxGeometry's per-face u direction so the copied
+ * pattern lands the right way round.
+ */
+function boxFacePoint(eye: THREE.Vector3, u: number, y: number, h: number) {
+  const a = (u - 0.5) * 2 * h;
+  if (Math.abs(eye.x) > Math.abs(eye.z)) return new THREE.Vector3(Math.sign(eye.x) * h, y, -Math.sign(eye.x) * a);
+  return new THREE.Vector3(Math.sign(eye.z) * a, y, Math.sign(eye.z) * h);
+}
+
 function clingPad() {
-  // The stick pose keeps its volume, so the body is 0.56 × 0.22 ≈ 0.12 deep: sit the
-  // centre that far off the wall so the back touches the face without sinking in.
-  return 0.13;
+  // The stick pose is 0.75 × 0.22 ≈ 0.165 deep; sit the centre that far off the wall plus a
+  // 2cm gap, so the back never z-fights the wall and the kept shadow shows as a contact line.
+  return 0.185;
 }
 
 function makeDoor(def: DoorDef) {

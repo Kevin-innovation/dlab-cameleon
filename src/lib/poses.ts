@@ -38,8 +38,9 @@ export const POSE_SHAPES: Record<Pose, PoseShape> = {
     parts: {
       torso: { position: [0, 0.82, -0.12], rotation: [-0.55, 0, 0] },
       head: { position: [0, 1.18, -0.36] },
-      armL: { position: [-0.3, 0.88, -0.24], rotation: [0.9, 0, 0] },
-      armR: { position: [0.3, 0.88, -0.24], rotation: [0.9, 0, 0] },
+      // Arms hug the torso (overlapping it) so the crouch reads as one rounded mass, not a figure.
+      armL: { position: [-0.23, 0.86, -0.22], rotation: [0.9, 0, 0.15] },
+      armR: { position: [0.23, 0.86, -0.22], rotation: [0.9, 0, -0.15] },
       legL: { position: [-0.11, 0.28, -0.16], rotation: [1.0, 0, 0], scale: [1, 0.85, 1] },
       legR: { position: [0.11, 0.28, -0.16], rotation: [1.0, 0, 0], scale: [1, 0.85, 1] },
     },
@@ -49,8 +50,8 @@ export const POSE_SHAPES: Record<Pose, PoseShape> = {
     parts: {
       torso: { position: [0, 0.78, 0] },
       head: { position: [0, 1.3, 0] },
-      armL: { position: [-0.32, 0.9, -0.08], rotation: [0.35, 0, 0] },
-      armR: { position: [0.32, 0.9, -0.08], rotation: [0.35, 0, 0] },
+      armL: { position: [-0.26, 0.86, -0.12], rotation: [0.6, 0, 0.12] },
+      armR: { position: [0.26, 0.86, -0.12], rotation: [0.6, 0, -0.12] },
       legL: { position: [-0.11, 0.24, -0.3], rotation: [HALF_PI, 0, 0] },
       legR: { position: [0.11, 0.24, -0.3], rotation: [HALF_PI, 0, 0] },
     },
@@ -70,14 +71,16 @@ export const POSE_SHAPES: Record<Pose, PoseShape> = {
     parts: {
       torso: { position: [0, 0.5, 0], scale: [1.55, 0.72, 1.55] },
       head: { position: [0, 0.68, -0.3], scale: [0.72, 0.72, 0.72] },
-      armL: { position: [-0.3, 0.5, -0.26], rotation: [1.3, 0, 0.5], scale: [0.7, 0.7, 0.7] },
-      armR: { position: [0.3, 0.5, -0.26], rotation: [1.3, 0, -0.5], scale: [0.7, 0.7, 0.7] },
+      armL: { position: [-0.22, 0.5, -0.22], rotation: [1.3, 0, 0.5], scale: [0.7, 0.7, 0.7] },
+      armR: { position: [0.22, 0.5, -0.22], rotation: [1.3, 0, -0.5], scale: [0.7, 0.7, 0.7] },
       legL: { position: [-0.14, 0.3, -0.3], rotation: [1.5, 0, 0], scale: [0.9, 0.6, 0.9] },
       legR: { position: [0.14, 0.3, -0.3], rotation: [1.5, 0, 0], scale: [0.9, 0.6, 0.9] },
     },
   },
+  // Clinging flattens the body less than it used to (0.56 → 0.75 deep): a paper-thin body
+  // read as a sticker on the wall. Width and height give back the volume.
   stick: {
-    scale: [1.5, 1.2, 0.56],
+    scale: [1.25, 1.07, 0.75],
     parts: {
       armL: { position: [-0.36, 1.12, 0], rotation: [0, 0, 0.35] },
       armR: { position: [0.36, 1.12, 0], rotation: [0, 0, -0.35] },
@@ -89,8 +92,8 @@ export const POSE_SHAPES: Record<Pose, PoseShape> = {
     parts: {
       torso: { position: [0, 0.68, -0.08], rotation: [-0.35, 0, 0] },
       head: { position: [0, 1.02, -0.28], scale: [0.95, 0.95, 0.95] },
-      armL: { position: [-0.28, 0.7, -0.24], rotation: [1.2, 0, 0.3] },
-      armR: { position: [0.28, 0.7, -0.24], rotation: [1.2, 0, -0.3] },
+      armL: { position: [-0.21, 0.68, -0.22], rotation: [1.2, 0, 0.35] },
+      armR: { position: [0.21, 0.68, -0.22], rotation: [1.2, 0, -0.35] },
       legL: { position: [-0.11, 0.3, -0.26], rotation: [1.35, 0, 0], scale: [1, 0.8, 1] },
       legR: { position: [0.11, 0.3, -0.26], rotation: [1.35, 0, 0], scale: [1, 0.8, 1] },
     },
@@ -105,6 +108,10 @@ export const POSE_SHAPES: Record<Pose, PoseShape> = {
     },
   },
   upside: { scale: [1, 1, 1], position: [0, 1.95, 0], rotation: [Math.PI, 0, 0] },
+  // Cube body: character.ts swaps the torso for a 0.9m box and hides every other part.
+  cube: { scale: [1, 1, 1], parts: { torso: { position: [0, 0.45, 0] } } },
+  cubeTilt: { scale: [1, 1, 1], rotation: [0, Math.PI / 4, 0], parts: { torso: { position: [0, 0.45, 0] } } },
+  cubeFlat: { scale: [1.4, 0.5, 1.4], parts: { torso: { position: [0, 0.45, 0] } } },
 };
 
 export function poseVolume(pose: Pose) {

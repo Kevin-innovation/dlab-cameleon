@@ -55,7 +55,7 @@ import { accrueMissed, isCloseTaunt, settleTaunts, stepNearMiss, type NearMissEn
 import { hudSignature, snapsFrom, type Session } from "@/lib/session";
 import { debugBrains, resetSoloBots, tickSoloBots } from "@/lib/ai";
 import type { PaintBlob, PlayerSnap, Pose, RoomState, RoundStats } from "@/lib/types";
-import { effectiveBodySize, POSES } from "@/lib/types";
+import { CUBE_POSES, effectiveBodySize, isCubePose, poseForShape, POSES, type BodyShape } from "@/lib/types";
 import { AccessibleModal } from "./AccessibleModal";
 import { Lobby } from "./game/Lobby";
 import { ResultPanel, RevealPanel } from "./game/ResultPanel";
@@ -198,6 +198,8 @@ export function GameView({
   const [nowTick, setNowTick] = useState(0);
   const [atDoor, setAtDoor] = useState(false);
   const [clinging, setClinging] = useState(false);
+  /** Match the body's finish to the wall on clinging (paint panel option, on by default). */
+  const [autoFinish, setAutoFinish] = useState(true);
   const [tabOpen, setTabOpen] = useState(false);
   const [socialOpen, setSocialOpen] = useState(false);
   const [graphicsError, setGraphicsError] = useState("");
@@ -421,7 +423,7 @@ export function GameView({
         }
         const poseIndex = (POSE_KEYS as readonly string[]).indexOf(k);
         if (posing && poseIndex >= 0) {
-          const pose = POSES[poseIndex]?.id;
+          const pose = posesFor(myShape(session, session.getRoom()))[poseIndex]?.id;
           if (pose) pickPose(pose);
         }
         if (k === "c" && !watchingRef.current) {
@@ -926,6 +928,14 @@ export function GameView({
       // A miss on a still target freezes the hunter for a moment (room option).
       const hunterWait = !!(me && isHunter(room, me.id) && (room.phase === "hide" || isStunned(room, me.id, session.serverNow())));
       world.moveCap = me && room.phase === "hunt" && !isSearchRace(room) && hiderAlive(room, me.id) ? HIDER_HUNT_SPEED : Infinity;
+      // The body type picked in the lobby holds across rounds: keep the pose on that body.
+      if (me) {
+        const want = poseForShape(myShape(session, room), me.pose);
+        if (want !== me.pose) {
+          world.exitCling();
+          session.me().set("pose", want, true);
+        }
+      }
       const pose = ((session.me().get("pose") as Pose) || "stand") as Pose;
       const ghost = !!me && isGhost(room, me.id);
       // Infection: a caught hider becomes a hunter mid-hunt. Drop every hider-only
@@ -1261,7 +1271,12 @@ export function GameView({
   const showPoses = !watching && (hud.phase === "lobby" || ((hud.phase === "hide" || hud.phase === "hunt") && myRole === "hider"));
   const myFill = me?.fill ?? WHITE;
   const myBlobs = me?.blobs;
-  const camouflage = camouflageMeter(myFill, myBlobs ?? [], targetColor, roughness, targetRoughness ?? undefined, targetSamples ?? undefined);
+  const camouflage = camouflageMeter(myFill, myBlobs ?? [], targetColor, roughness, targetRoughness ?? undefined, targetSamples ?? undefined, isCubePose(me?.pose) ? ["torso"] : undefined);
+  useEffect(() => {
+    if (!clinging || !autoFinish) return;
+    const r = worldRef.current?.clingRoughness();
+    if (r !== null && r !== undefined) setRoughness(r);
+  }, [clinging, autoFinish]);
   // Surface finish is visible on remote bodies.
   useEffect(() => {
     if (Number(session.me().get("roughness") ?? 0.7) !== roughness) {
@@ -1814,7 +1829,7 @@ export function GameView({
           </div>
           {showPoses && (
             <div className="pose-action-row flex w-[29.5rem] max-w-full flex-wrap justify-end gap-1.5 pt-1.5" role="group" aria-label="자세 선택">
-              {POSES.map((p, index) => (
+              {posesFor(myShape(session, hud)).map((p, index) => (
                 <button
                   key={p.id}
                   type="button"
@@ -1921,6 +1936,10 @@ export function GameView({
                 className="w-full"
               />
               <span className="w-10 shrink-0 text-right text-[10px] text-white/70">{finishLabel(roughness)}</span>
+            </label>
+            <label className="paint-auto-finish mt-1 flex items-center gap-2 text-[11px] text-white/75">
+              <input type="checkbox" name="autoFinish" checked={autoFinish} onChange={(e) => setAutoFinish(e.target.checked)} />
+              벽에 붙으면 재질을 벽에 맞추기
             </label>
             <label className="paint-brush mt-1 flex items-center gap-2 text-xs">
               붓
@@ -2442,6 +2461,7 @@ function TouchControls({
  */
 function applyPosePick(session: Session, world: GameWorld, pose: Pose): boolean {
   const cur = ((session.me().get("pose") as Pose) || "stand") as Pose;
+  if (isCubePose(cur) !== isCubePose(pose)) return false;
   // Poses with a wider footprint (lying, ball) are refused where they would not fit,
   // otherwise the body renders inside the wall or furniture next to it.
   if (pose !== "stick" && pose !== cur && !world.poseFits(pose)) return false;
@@ -2470,7 +2490,17 @@ function finishLabel(roughness: number) {
 
 function cyclePose(session: Session, world: GameWorld, dir: number) {
   const cur = (session.me().get("pose") as Pose) || "stand";
-  const i = POSES.findIndex((p) => p.id === cur);
-  const next = POSES[(i + dir + POSES.length) % POSES.length];
+  const list = posesFor(myShape(session, session.getRoom()));
+  const i = list.findIndex((p) => p.id === cur);
+  const next = list[(i + dir + list.length) % list.length];
   applyPosePick(session, world, next.id);
+}
+
+/** This player's body type: the lobby pick, if the host allows cubes. Hunters stay human (they hold the gun). */
+function myShape(session: Session, room: RoomState): BodyShape {
+  return room.allowCube !== false && session.me().get("shape") === "cube" && !isHunter(room, session.myId()) ? "cube" : "human";
+}
+
+function posesFor(shape: BodyShape) {
+  return shape === "cube" ? CUBE_POSES : POSES;
 }

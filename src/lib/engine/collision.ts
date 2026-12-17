@@ -99,6 +99,8 @@ function closestSurface(x: number, z: number, b: Collider): SurfacePoint {
 
 /** Collision height per pose; tracks the volume-preserving visual scales in character.ts. */
 export function poseHeight(pose: string) {
+  if (pose === "cube" || pose === "cubeTilt") return 0.9;
+  if (pose === "cubeFlat") return 0.45;
   if (pose === "crouch" || pose === "sit") return 1.25;
   if (pose === "huddle") return 1.0;
   if (pose === "ball") return 1.1;
@@ -275,7 +277,7 @@ export function poseProbes(pose: string): [number, number][] {
   if (pose === "sit") return [[-0.18, 0], [0.18, 0], [0, 0.56]];
   if (pose === "huddle") return [[-0.18, 0], [0.18, 0], [0, 0.45], [-0.3, 0.36], [0.3, 0.36]];
   if (pose === "ball") return [[0, 0.26], [-0.3, 0.2], [0.3, 0.2]];
-  if (pose === "lie" || pose === "stretch") return [];
+  if (pose === "lie" || pose === "stretch" || pose === "cube" || pose === "cubeTilt" || pose === "cubeFlat") return [];
   return [[-0.18, 0], [0.18, 0]];
 }
 
@@ -316,6 +318,10 @@ export function probesBlocked(pose: string, x: number, z: number, yaw: number, b
 }
 
 export function poseRadius(pose: string) {
+  // The box turns with the player, so its corners can point anywhere: about half the diagonal
+  // (0.9m side → 0.64, 1.26m flat → 0.89), a few cm short so it still slides into corners.
+  if (pose === "cube" || pose === "cubeTilt") return 0.6;
+  if (pose === "cubeFlat") return 0.84;
   if (pose === "stick") return 0.2;
   if (pose === "stretch") return 0.2;
   if (pose === "ball") return 0.35;

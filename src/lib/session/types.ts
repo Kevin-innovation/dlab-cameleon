@@ -64,6 +64,7 @@ function readSnap(p: SessionPlayer): PlayerSnap {
     moving: Boolean(p.get("moving")),
     roughness: typeof p.get("roughness") === "number" ? (p.get("roughness") as number) : 0.7,
     bodySize: (["petit", "normal", "plump"] as const).includes(p.get("bodySize") as never) ? (p.get("bodySize") as PlayerSnap["bodySize"]) : "normal",
+    shape: p.get("shape") === "cube" ? "cube" : "human",
   };
 }
 
@@ -76,7 +77,7 @@ export function hudSignature(snaps: PlayerSnap[]): string {
   return snaps
     .map(
       (p) =>
-        `${JSON.stringify(p.blobs.at(-1))}|${p.twin?.round ?? ""}|${p.id}|${p.name}|${p.ready ? 1 : 0}|${p.pose}|${p.fill}|${p.camoScore ?? 0}|${p.presenceAt ?? 0}|${p.blobs.length}|${p.bodySize ?? "normal"}`,
+        `${JSON.stringify(p.blobs.at(-1))}|${p.twin?.round ?? ""}|${p.id}|${p.name}|${p.ready ? 1 : 0}|${p.pose}|${p.fill}|${p.camoScore ?? 0}|${p.presenceAt ?? 0}|${p.blobs.length}|${p.bodySize ?? "normal"}|${p.shape ?? "human"}`,
     )
     .join(";");
 }

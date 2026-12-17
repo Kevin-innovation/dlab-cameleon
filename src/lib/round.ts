@@ -23,7 +23,7 @@ import {
   SCORE_TAG,
   TAG_RANGE,
 } from "./config";
-import { POSES, MODE_NAMES, BODY_SCALE, effectiveBodySize, type GameMap, type PlayerSnap, type RoomState, type SystemMessage } from "./types";
+import { POSES, isCubePose, MODE_NAMES, BODY_SCALE, effectiveBodySize, type GameMap, type PlayerSnap, type RoomState, type SystemMessage } from "./types";
 
 export function emptyRoom(): RoomState {
   return {
@@ -56,6 +56,7 @@ export function emptyRoom(): RoomState {
     hunterTps: true,
     listWhilePlaying: true,
     allowBodySizes: true,
+    allowCube: true,
     hunterCount: 1,
     ammoEnabled: false,
     ammoCount: DEFAULT_AMMO,
@@ -86,6 +87,7 @@ export type RoomConfigPatch = Partial<
     | "hunterTps"
     | "listWhilePlaying"
     | "allowBodySizes"
+    | "allowCube"
     | "ammoEnabled"
     | "ammoCount"
     | "missPenaltySec"
@@ -177,6 +179,7 @@ export function sanitizeRoom(input: RoomState): RoomState {
     hunterTps: source.hunterTps !== false,
     listWhilePlaying: source.listWhilePlaying !== false,
     allowBodySizes: source.allowBodySizes !== false,
+    allowCube: source.allowCube !== false,
     hunterCount: Math.floor(bounded(source.hunterCount, defaults.hunterCount, 1, 3)),
     ammoEnabled: Boolean(source.ammoEnabled),
     ammoCount: Math.floor(bounded(source.ammoCount, defaults.ammoCount, AMMO_MIN, AMMO_MAX)),
@@ -333,7 +336,7 @@ export function withImprints(room: RoomState, players: PlayerSnap[]) {
       ? (hiderAlive(room, p.id) && p.twin?.round === room.round ? p.twin : undefined)
       : (room.mode !== "clue" || p.id === clue) ? room.imprints?.[p.id] : undefined;
     if (!copy || ![copy.x, copy.y, copy.z, copy.yaw].every(Number.isFinite)
-      || !POSES.some((pose) => pose.id === copy.pose) || typeof copy.fill !== "string" || !/^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/i.test(copy.fill)) continue;
+      || !(POSES.some((pose) => pose.id === copy.pose) || isCubePose(copy.pose)) || typeof copy.fill !== "string" || !/^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/i.test(copy.fill)) continue;
     all.push({ ...p, x: copy.x, y: copy.y, z: copy.z, yaw: copy.yaw, pose: copy.pose, fill: copy.fill,
       id: "copy:" + p.id, moving: false, shootSeq: 0 });
   }
