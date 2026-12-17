@@ -1268,12 +1268,13 @@ export class GameWorld {
     snaps: PlayerSnap[],
     myId: string,
     room: RoomState,
-    opts: { hideLocal?: boolean; localMoving?: boolean; dt?: number } = {},
+    /** `now` is the shared room clock; room timestamps (lastTag.at) live on it. */
+    opts: { hideLocal?: boolean; localMoving?: boolean; dt?: number; now?: number } = {},
   ) {
     const seen = new Set<string>();
     const self = snaps.find((p) => p.id === myId);
     const dt = opts.dt ?? 0.016;
-    const now = Date.now();
+    const now = opts.now ?? Date.now();
     const reviewing = room.phase === "reveal";
     if (room.phase === "prepare" || room.phase === "lobby") this.hideouts.clear();
     for (const live of snaps) {

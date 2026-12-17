@@ -161,7 +161,7 @@ export function GameView({
         session.me().set("pose", pose, true);
         return;
       }
-      if (!applyPosePick(session, w, pose)) setPoseRefusedAt(Date.now());
+      if (!applyPosePick(session, w, pose)) setPoseRefusedAt(session.serverNow());
     },
     [session],
   );
@@ -316,7 +316,7 @@ export function GameView({
     let lastPresence = 0;
     let lastShot = 0;
     let lastTaunt = 0;
-    let lastForced = Date.now();
+    let lastForced = session.serverNow();
     let seenTouchFire = touchFireRef.current;
     let seenRound = session.getRoom().round;
     let seenPhase = session.getRoom().phase;
@@ -693,7 +693,7 @@ export function GameView({
       const missed = { ...room.missed };
       for (const [id, pts] of missedAcc) missed[id] = Math.round(((missed[id] ?? 0) + pts) * 100) / 100;
       missedAcc.clear();
-      lastMissedFlush = Date.now();
+      lastMissedFlush = session.serverNow();
       return { ...room, missed };
     }
 
@@ -710,7 +710,7 @@ export function GameView({
         snapsFrom(session),
         hunterId,
         targetId,
-        Date.now(),
+        session.serverNow(),
         !targetId || world.hasLineOfSight(hunterId, targetId),
       );
       session.setRoom(result.room);
@@ -797,7 +797,7 @@ export function GameView({
         seenPhase = room.phase;
         if (room.phase === "hunt") {
           lastWhistle.clear();
-          lastForced = lastMissedShown = lastMissedFlush = Date.now();
+          lastForced = lastMissedShown = lastMissedFlush = session.serverNow();
           if (isSearchRace(room) && me && isParticipant(room, me.id)) {
             const idx = room.participantIds.indexOf(me.id);
             const start = map.spawns[(idx + 1) % room.participantIds.length];
@@ -832,7 +832,7 @@ export function GameView({
         if (botSimDt >= 1 / BOT_TICK_HZ) {
           const simDt = Math.min(0.25, botSimDt);
           botSimDt = 0;
-          tickSoloBots(session, map, room, simDt, Date.now());
+          tickSoloBots(session, map, room, simDt, session.serverNow());
           players = snapsFrom(session);
         }
       }
@@ -917,8 +917,8 @@ export function GameView({
         setPaintOpen(false);
       }
       if (me && room.phase === "hunt" && hiderAlive(room, me.id)) {
-        if (Date.now() - lastForced > (room.forcedTauntSec || 45) * 1000) {
-          lastForced = Date.now();
+        if (session.serverNow() - lastForced > (room.forcedTauntSec || 45) * 1000) {
+          lastForced = session.serverNow();
           tryTaunt();
         }
       }
@@ -935,7 +935,7 @@ export function GameView({
         if (Boolean(session.me().get("moving")) !== localMoving) session.me().set("moving", localMoving, false);
         if (session.kind === "online" && t - lastPresence > 2000) {
           lastPresence = t;
-          session.me().set("presenceAt", Date.now(), false);
+          session.me().set("presenceAt", session.serverNow(), false);
         }
       } else if (world.localY > 0.02) {
         session.me().set("y", world.localY, false);
@@ -952,7 +952,7 @@ export function GameView({
           for (const p of session.players()) hostTauntSeq.set(p.id, Number(p.get("tauntSeq") ?? 0));
         }
         const reconciled = reconcileRoomPlayers(room, livePlayers);
-        const nowMs = Date.now();
+        const nowMs = session.serverNow();
         let next = tickRoom(reconciled, livePlayers, nowMs);
         if (reconciled.phase === "hunt" && next.phase === "reveal" && missedAcc.size) {
           next = tickRoom(flushMissed(reconciled), livePlayers, nowMs);
@@ -978,15 +978,15 @@ export function GameView({
           missedSightDt = 0;
         }
         const myName = String(session.me().get("name") ?? "").trim().slice(0, 12);
-        next = claimHost(next, session.myId(), myName, Date.now());
+        next = claimHost(next, session.myId(), myName, nowMs);
         for (const p of session.players()) {
           const seq = Number(p.get("tauntSeq") ?? 0);
           const prev = hostTauntSeq.get(p.id) ?? 0;
           if (seq > prev) {
             hostTauntSeq.set(p.id, seq);
             if (next.phase !== "hunt" || isHunter(next, p.id) || !isParticipant(next, p.id)) continue;
-            if (Date.now() - (lastWhistle.get(p.id) ?? 0) < TAUNT_COOLDOWN) continue;
-            lastWhistle.set(p.id, Date.now());
+            if (nowMs - (lastWhistle.get(p.id) ?? 0) < TAUNT_COOLDOWN) continue;
+            lastWhistle.set(p.id, nowMs);
             next = {
               ...next,
               taunts: [
@@ -995,7 +995,7 @@ export function GameView({
                   id: p.id,
                   x: Number(p.get("x") ?? 0),
                   y: Number(p.get("z") ?? 0),
-                  at: Date.now(),
+                  at: nowMs,
                 },
               ].slice(-12),
             };
@@ -1064,7 +1064,7 @@ export function GameView({
         }
       }
       const fpsHunt = !!(me && isHunter(room, me.id) && room.phase === "hunt");
-      world.syncPlayers(withImprints(room, players), session.myId(), room, { localMoving, dt, hideLocal: fpsHunt && !world.hunterTps });
+      world.syncPlayers(withImprints(room, players), session.myId(), room, { localMoving, dt, hideLocal: fpsHunt && !world.hunterTps, now: session.serverNow() });
       world.updateCamera({
         paintOpen: paintOpenRef.current,
         hunterHide: hunterWait,
@@ -1100,7 +1100,7 @@ export function GameView({
         lastPeopleSig = peopleSig;
         setPeople(snaps);
       }
-      const bucket = Math.floor(Date.now() / 500);
+      const bucket = Math.floor(session.serverNow() / 500);
       if (bucket !== lastTickBucket) {
         lastTickBucket = bucket;
         setNowTick(bucket * 500);
@@ -1230,7 +1230,7 @@ export function GameView({
     if (!force && !canStartRound(room, players)) return;
     if (force && !["lobby", "result"].includes(room.phase)) return;
     if (players.length < 2) return;
-    session.setRoom(beginRound(room, players.map((p) => p.id), Date.now()));
+    session.setRoom(beginRound(room, players.map((p) => p.id), session.serverNow()));
     setTargetColor("");
     setTargetRoughness(null);
   };
@@ -1538,7 +1538,7 @@ export function GameView({
 
         {hud.phase === "prepare" && (isSearchRace(hud)
           ? <div className="absolute left-1/2 top-1/3 -translate-x-1/2 rounded-2xl bg-black/80 p-5 text-center font-display text-2xl text-lime">모두 위장한 뒤 서로 찾으세요</div>
-          : <RoulettePanel room={hud} people={people} myId={session.myId()} />)}
+          : <RoulettePanel room={hud} people={people} myId={session.myId()} serverNow={session.serverNow} />)}
         {clue && <aside className="pointer-events-none absolute left-3 top-20 z-20 rounded-xl bg-black/80 p-2 text-center text-xs">
           <canvas width={104} height={104} ref={clueCanvas} aria-label="이번 표적의 페인트" />
           {clue.id === session.myId() ? "내 위장 방어 중" : "이 무늬를 찾으세요"} · {Math.max(0, Math.ceil(((hud.clueEndsAt ?? 0) - nowTick) / 1000))}초

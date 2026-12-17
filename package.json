@@ -12,7 +12,8 @@
     "test:watch": "vitest",
     "audit:placement": "jiti scripts/audit-placement.ts",
     "qa:play": "node scripts/qa/playthrough.cjs",
-    "qa:online": "node scripts/qa/online.cjs"
+    "qa:online": "node scripts/qa/online.cjs",
+    "qa:clock": "node scripts/qa/clock.cjs"
   },
   "dependencies": {
     "@upstash/redis": "^1.38.4",
