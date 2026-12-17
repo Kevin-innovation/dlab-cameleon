@@ -22,12 +22,17 @@ import {
   SYSTEM_MESSAGE_MAX,
   WHITE,
 } from "../config";
+import { clockOffset, type ClockSample } from "../clock";
 import { uniqueNickname } from "../nickname";
 import { closeRoom, generateDirectoryToken } from "../rooms/client";
 import { emptyRoom, patchRoom, sanitizeRoom } from "../round";
 import type { ChatMessage, RoomState, SystemMessage } from "../types";
 import { writeLeaveRecord } from "./leave";
 import type { RoomMeta, Session, SessionPlayer } from "./types";
+
+const CLOCK_SAMPLES = 5;
+const CLOCK_RESYNC_MS = 30000;
+const CLOCK_TIMEOUT_MS = 2000;
 
 const joined = new Map<string, { id: string; get: SessionPlayer["get"]; set: SessionPlayer["set"] }>();
 
@@ -114,7 +119,50 @@ export async function connectOnline(opts: {
     }
   }, 1500);
   // insertCoin seeds new players. Reapplying defaults here erases a returning player's disguise.
-  me.setState("presenceAt", Date.now(), false);
+  // Shared room clock. The first host's own clock is the timeline (offset 0); everyone else
+  // measures the host and follows it. A promoted host keeps its last offset, so deadlines it
+  // inherits stay on the same timeline without rewriting the room.
+  let clockOffsetMs = 0;
+  const serverNow = () => Date.now() + clockOffsetMs;
+  RPC.register("clock", async () => (isHost() ? serverNow() : undefined));
+  const pingHost = () =>
+    new Promise<ClockSample | undefined>((resolve) => {
+      const sentAt = Date.now();
+      const timer = window.setTimeout(() => resolve(undefined), CLOCK_TIMEOUT_MS);
+      void RPC.call("clock", null, RPC.Mode.HOST, (hostNow: unknown) => {
+        window.clearTimeout(timer);
+        resolve(typeof hostNow === "number" ? { sentAt, receivedAt: Date.now(), hostNow } : undefined);
+      }).catch(() => undefined);
+    });
+  let clockSyncing = false;
+  const syncClock = async () => {
+    if (clockSyncing || isHost()) return;
+    clockSyncing = true;
+    try {
+      const samples: ClockSample[] = [];
+      for (let i = 0; i < CLOCK_SAMPLES; i++) {
+        const sample = await pingHost();
+        if (sample) samples.push(sample);
+      }
+      const offset = clockOffset(samples);
+      if (offset !== undefined && !isHost()) clockOffsetMs = offset;
+    } finally {
+      clockSyncing = false;
+    }
+  };
+  let clockHostId = "";
+  let lastClockSync = 0;
+  const clockTimer = window.setInterval(() => {
+    const hostId = ((getState("room") as RoomState | undefined) ?? emptyRoom()).hostId;
+    if (hostId !== clockHostId || Date.now() - lastClockSync > CLOCK_RESYNC_MS) {
+      clockHostId = hostId;
+      lastClockSync = Date.now();
+      void syncClock();
+    }
+  }, 1000);
+  void syncClock();
+
+  me.setState("presenceAt", serverNow(), false);
 
   // The host of a fresh room (creator, or first back after everyone left) seeds the room metadata.
   // Playroom clears state when a room empties, so a stale directory entry can lead a joiner here too.
@@ -132,7 +180,7 @@ export async function connectOnline(opts: {
         isPrivate: Boolean(opts.meta?.isPrivate),
         channelId: opts.meta?.channelId ?? DEFAULT_CHANNEL_ID,
         directoryToken: generateDirectoryToken(),
-        createdAt: Date.now(),
+        createdAt: serverNow(),
       }),
       true,
     );
@@ -170,7 +218,7 @@ export async function connectOnline(opts: {
     if (!isHost()) return;
     const text = String(payload?.text ?? "").trim().slice(0, CHAT_TEXT_MAX);
     if (!text) return;
-    const now = Date.now();
+    const now = serverNow();
     const recent = (chatWindows.get(sender.id) ?? []).filter((at) => now - at < 5000);
     if (recent.length >= 6) return;
     chatWindows.set(sender.id, [...recent, now]);
@@ -227,6 +275,7 @@ export async function connectOnline(opts: {
     roomCode,
     myId: () => myPlayer().id,
     isHost: () => isHost(),
+    serverNow,
     getRoom: () => (getState("room") as RoomState) || emptyRoom(),
     setRoom: (room) => {
       if (!isHost()) return;
@@ -287,7 +336,7 @@ export async function connectOnline(opts: {
         id: `sys-kick-${Date.now()}-${playerId.slice(0, 8)}`,
         kind: "kick",
         text: `${name}님이 강퇴되었습니다`,
-        at: Date.now(),
+        at: serverNow(),
       });
       void RPC.call("kick", { targetId: playerId }, RPC.Mode.ALL);
       void Promise.resolve(target.kick()).catch(() => {
@@ -296,6 +345,7 @@ export async function connectOnline(opts: {
     },
     leave: () => {
       leavingOnPurpose = true;
+      window.clearInterval(clockTimer);
       const room = (getState("room") as RoomState | undefined) ?? emptyRoom();
       let finished = false;
       const finish = () => {

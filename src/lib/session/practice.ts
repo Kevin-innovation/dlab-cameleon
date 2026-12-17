@@ -47,6 +47,7 @@ export function createPractice(nickname: string): Session {
     roomCode: "",
     myId: () => id,
     isHost: () => true,
+    serverNow: () => Date.now(),
     getRoom: () => room,
     setRoom: (r) => {
       room = sanitizeRoom(r);

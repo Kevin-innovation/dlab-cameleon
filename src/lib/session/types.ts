@@ -21,6 +21,8 @@ export type Session = {
   roomCode: string;
   myId: () => string;
   isHost: () => boolean;
+  /** Shared room clock (ms): the host's timeline. Every phase deadline and room timestamp uses it. */
+  serverNow: () => number;
   getRoom: () => RoomState;
   setRoom: (room: RoomState) => void;
   patchRoom: (patch: RoomConfigPatch) => void;

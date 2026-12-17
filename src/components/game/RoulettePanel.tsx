@@ -9,6 +9,8 @@ interface RoulettePanelProps {
   room: RoomState;
   people: PlayerSnap[];
   myId: string;
+  /** Shared room clock (session.serverNow). */
+  serverNow: () => number;
 }
 
 /**
@@ -16,12 +18,12 @@ interface RoulettePanelProps {
  * ticks down and lands on the hunter. The state is derived from the room clock, so
  * every client sees the same spin and the same reveal moment.
  */
-export function RoulettePanel({ room, people, myId }: RoulettePanelProps) {
-  const [now, setNow] = useState(() => Date.now());
+export function RoulettePanel({ room, people, myId, serverNow }: RoulettePanelProps) {
+  const [now, setNow] = useState(serverNow);
   useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 50);
+    const id = window.setInterval(() => setNow(serverNow()), 50);
     return () => window.clearInterval(id);
-  }, []);
+  }, [serverNow]);
 
   const state = rouletteState(room, now);
   const nameOf = (id: string) => people.find((p) => p.id === id)?.name ?? "…";
