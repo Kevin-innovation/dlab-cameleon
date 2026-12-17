@@ -63,7 +63,25 @@ export function readUndercoat(data: string | undefined, draw: (start: number, le
   }
 }
 
-// Sample the last visible colour on each part, wrapping the same seam as stampBlob.
+const MIRROR_PART: Record<BodyPart, BodyPart> = { torso: "torso", head: "head", armL: "armR", armR: "armL", legL: "legR", legR: "legL" };
+
+/**
+ * Strokes painted with symmetry on also paint their mirror image: the left/right limb swaps
+ * and u reflects across the body's x = 0 plane (three's capsule and sphere put u = 0 at −x).
+ */
+export function expandMirror(blobs: PaintBlob[]): PaintBlob[] {
+  if (!blobs.some((b) => b.m)) return blobs;
+  return blobs.flatMap((b) => b.m ? [b, {
+    x: 1.5 - b.x, y: b.y, r: b.r, c: b.c, part: MIRROR_PART[b.part ?? "torso"],
+    tx: b.tx === undefined ? undefined : 1.5 - b.tx, ty: b.ty,
+  }] : [b]);
+}
+
+/** Last visible colour of each cell on a part ("" = unpainted, shows the fill), wrapping the same seam as stampBlob. */
+export function paintCells(blobs: PaintBlob[], part: BodyPart): string[] {
+  return paintLayer(expandMirror(blobs), part);
+}
+
 function paintLayer(blobs: PaintBlob[], part: BodyPart) {
   const size = PAINT_GRID;
   const cells = Array<string>(size * size).fill("");
@@ -90,46 +108,101 @@ function paintLayer(blobs: PaintBlob[], part: BodyPart) {
   return cells;
 }
 
+/** Run-length encode one part's cells in the undercoat format (start, length, RGB per run). */
+function encodeCells(cells: string[]): string {
+  let bytes = "";
+  for (let i = 0; i < cells.length; i++) {
+    if (!cells[i]) continue;
+    const color = parseInt(cells[i].slice(1), 16);
+    let length = 1;
+    while ((i + length) % PAINT_GRID && cells[i + length] === cells[i]) length++;
+    bytes += String.fromCharCode(i >> 8, i & 255, length, color >> 16, (color >> 8) & 255, color & 255);
+    i += length - 1;
+  }
+  return bytes && btoa(bytes);
+}
+
 export function compactPaint(blobs: PaintBlob[]) {
   if (blobs.length <= MAX_BLOBS) return blobs;
   const keep = blobs.slice(-Math.floor(MAX_BLOBS / 2));
-  const old = blobs.slice(0, blobs.length - keep.length);
+  const old = expandMirror(blobs.slice(0, blobs.length - keep.length));
   const undercoat: Partial<Record<BodyPart, string>> = {};
   for (const part of BODY_PARTS) {
-    const cells = paintLayer(old, part);
-    let bytes = "";
-    for (let i = 0; i < cells.length; i++) {
-      if (!cells[i]) continue;
-      const color = parseInt(cells[i].slice(1), 16);
-      let length = 1;
-      while ((i + length) % PAINT_GRID && cells[i + length] === cells[i]) length++;
-      bytes += String.fromCharCode(i >> 8, i & 255, length, color >> 16, (color >> 8) & 255, color & 255);
-      i += length - 1;
-    }
-    if (bytes) undercoat[part] = btoa(bytes);
+    const encoded = encodeCells(paintLayer(old, part));
+    if (encoded) undercoat[part] = encoded;
   }
   keep[0] = { ...keep[0], undercoat };
   return keep;
 }
 
-function paintStats(fill: string, blobs: PaintBlob[], target: string) {
-  const baseMatch = colorMatch(fill, target);
+export type PartCells = Partial<Record<BodyPart, string[]>>;
+
+/**
+ * Flatten the current paint into one undercoat, with `over` laid on top (an empty cell in
+ * `over` keeps what was there). Part fill and pattern copy both go through here.
+ */
+export function bakePaint(blobs: PaintBlob[], fill: string, over: PartCells): PaintBlob[] {
+  const undercoat: Partial<Record<BodyPart, string>> = {};
+  for (const part of BODY_PARTS) {
+    const top = over[part];
+    const cells = paintCells(blobs, part).map((cell, i) => top?.[i] || cell);
+    const encoded = encodeCells(cells);
+    if (encoded) undercoat[part] = encoded;
+  }
+  return [{ x: 0, y: 0, r: 0, c: fill, part: "torso", undercoat }];
+}
+
+/** Snap a colour to 16 levels a channel so copied patterns compress into fewer runs. */
+export function quantizeRgb(r: number, g: number, b: number): string {
+  return "#" + [r, g, b].map((v) => (Math.round(v / 17) * 17).toString(16).padStart(2, "0")).join("");
+}
+
+/** Best match of `color` against any colour in `pool`. */
+function nearest(color: string, pool: Iterable<string>) {
+  let best = 0;
+  for (const other of pool) best = Math.max(best, colorMatch(color, other));
+  return best;
+}
+
+/**
+ * Colour match between the body and the sampled surface. With one sample (dropper) it is the
+ * plain per-cell match. With a sampled pattern it compares distributions both ways: every body
+ * cell should fit some surface colour, and every surface colour should appear on the body —
+ * so a single flat colour on a patterned wall scores below a copied pattern.
+ */
+function paintStats(fill: string, blobs: PaintBlob[], target: string, samples: readonly string[] = [target]) {
   const painted = fill.toLowerCase() !== WHITE;
-  if (!blobs.length) return { coverage: painted ? 100 : 0, match: baseMatch };
-  const matches = new Map([["", baseMatch]]);
+  const pool = [...new Set(samples)];
+  const forward = new Map<string, number>();
+  const fit = (color: string) => {
+    if (!forward.has(color)) forward.set(color, nearest(color, pool));
+    return forward.get(color)!;
+  };
+  const bodyColors = new Map<string, number>();
   let area = 0, covered = 0, matched = 0;
   for (const part of BODY_PARTS) {
     const { su, sv } = brushScale(part);
     const weight = 1 / (su * sv);
-    const cells = paintLayer(blobs, part);
+    const cells = blobs.length ? paintCells(blobs, part) : Array<string>(PAINT_GRID ** 2).fill("");
     area += cells.length * weight;
-    for (const color of cells) {
-      if (painted || color) covered += weight;
-      if (!matches.has(color)) matches.set(color, colorMatch(color, target));
-      matched += matches.get(color)! * weight;
+    for (const cell of cells) {
+      const color = cell || fill;
+      if (painted || cell) covered += weight;
+      matched += fit(color) * weight;
+      bodyColors.set(color, (bodyColors.get(color) ?? 0) + weight);
     }
   }
-  return { coverage: Math.round(100 * covered / area), match: Math.round(matched / area) };
+  let match = matched / area;
+  if (pool.length > 1) {
+    const shown = [...bodyColors.keys()];
+    const counts = new Map<string, number>();
+    for (const color of samples) counts.set(color, (counts.get(color) ?? 0) + 1);
+    let reverse = 0;
+    for (const [color, n] of counts) reverse += nearest(color, shown) * n;
+    reverse /= samples.length;
+    match = (match + reverse) / 2;
+  }
+  return { coverage: Math.round(100 * covered / area), match: Math.round(match) };
 }
 
 /** 0..1 how well the body's surface finish matches the sampled surface (undefined target = neutral). */
@@ -144,8 +217,9 @@ export function camouflageMeter(
   targetColor: string,
   roughness?: number,
   targetRoughness?: number,
+  targetSamples?: readonly string[],
 ): CamouflageMeter {
-  const { coverage, match } = paintStats(fill, blobs, targetColor);
+  const { coverage, match } = paintStats(fill, blobs, targetColor, targetSamples?.length ? targetSamples : [targetColor]);
   if (!targetColor) {
     return {
       score: null,

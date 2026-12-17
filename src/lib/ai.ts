@@ -42,6 +42,8 @@ type Brain = {
   paintStartedAt: number;
   paintFrom?: string;
   paintDuration: number;
+  /** paintStartedAt of the hiding spot the bot already pattern-copied (0 = not yet). */
+  patternedAt?: number;
   route: Point[];
   routeIndex: number;
   routeKey: string;
@@ -339,7 +341,10 @@ function mixHex(from: string, to: string, amount: number) {
     .join("")}`;
 }
 
-function applyBotPaint(p: SessionPlayer, br: Brain, now: number) {
+/** Bakes a pattern copy for a bot standing at its hiding spot; null when the view cannot be captured. */
+export type BotPatternCopy = (botId: string, blobs: PaintBlob[], fill: string) => PaintBlob[] | null;
+
+function applyBotPaint(p: SessionPlayer, br: Brain, now: number, copy?: BotPatternCopy) {
   if (!br.paintStartedAt) {
     br.paintStartedAt = now;
     br.paintFrom = String(p.get("fill") ?? WHITE);
@@ -349,6 +354,15 @@ function applyBotPaint(p: SessionPlayer, br: Brain, now: number) {
   p.set("fill", mixHex(br.paintFrom ?? WHITE, br.fill, progress));
   p.set("blobs", br.blobs.slice(0, blobCount));
   p.set("camoScore", Math.round(br.camoScore * progress));
+  // Once posed at the spot, copy the surface pattern the way a player would: better camouflage.
+  if (progress >= 1 && copy && p.get("pose") === br.pose && br.patternedAt !== br.paintStartedAt) {
+    br.patternedAt = br.paintStartedAt;
+    const baked = copy(p.id, br.blobs, br.fill);
+    if (baked) {
+      br.blobs = baked;
+      br.camoScore = Math.min(96, br.camoScore + 10);
+    }
+  }
   return progress >= 1;
 }
 
@@ -429,7 +443,7 @@ export function resetSoloBots(session: Session, map: GameMap, room: RoomState) {
   }
 }
 
-export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt: number, now: number) {
+export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt: number, now: number, copy?: BotPatternCopy) {
   if (session.kind !== "practice") return;
   if (room.phase !== "hide" && room.phase !== "hunt") {
     spawnedForRound = room.phase === "prepare" ? -1 : spawnedForRound;
@@ -741,7 +755,7 @@ export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt
         p.set("yaw", target.yaw);
         p.set("x", br.tx);
         p.set("z", br.tz);
-        const painted = applyBotPaint(p, br, now);
+        const painted = applyBotPaint(p, br, now, copy);
         p.set("pose", painted ? br.pose : "crouch");
         if (painted) br.behavior = "hiding";
       }

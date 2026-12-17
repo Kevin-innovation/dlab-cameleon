@@ -6,7 +6,8 @@ import { FOOTPRINT_EVERY_MS, FOOTPRINT_FADE_MS, GRAVITY, JUMP_SPEED, LOOK_SENS, 
 import { BOX_COLLIDE_OUTSET, DOOR_OPEN_ANGLE, doorColliders, getMap, mapColliders } from "../maps";
 import type { BodyPart, BoxDef, Collider, DoorDef, GameMap, PaintBlob, PlayerSnap, Pose, PropKind, RoomState } from "../types";
 import { isSearchRace, hiderAlive, isGhost, isHunter } from "../round";
-import { BODY_SCALE, effectiveBodySize, type BodySize } from "../types";
+import { BODY_PARTS, BODY_SCALE, effectiveBodySize, type BodySize } from "../types";
+import { PAINT_GRID, quantizeRgb, type PartCells } from "../camouflage";
 import { ceilingAt } from "../ceiling";
 import {
   blocked,
@@ -75,7 +76,7 @@ const LOCAL_PROP_MODELS: Partial<Record<PropKind, string>> = {
 export type WorldInput = {
   keys: Set<string>;
   paintOpen: boolean;
-  tool: "brush" | "dropper" | "fill";
+  tool: "brush" | "dropper" | "fill" | "pattern";
   color: string;
   brush: number;
 };
@@ -1932,6 +1933,7 @@ export class GameWorld {
     myId: string,
     blobs: PaintBlob[],
     dragging: boolean,
+    mirror = false,
   ): PaintBlob[] | null {
     this.setPointer(clientX, clientY);
     this.raycaster.setFromCamera(this.pointer, this.camera);
@@ -1941,7 +1943,92 @@ export class GameWorld {
     const hit = hits.find((h) => h.uv && (h.object as THREE.Mesh).userData?.part);
     if (!hit?.uv) return null;
     const part = hit.object.userData.part as BodyPart;
-    return extendPaint(rig, blobs, hit.uv.x, hit.uv.y, brush / 220, color, part, dragging);
+    return extendPaint(rig, blobs, hit.uv.x, hit.uv.y, brush / 220, color, part, dragging, mirror);
+  }
+
+  /** Body part of the local player under the pointer (part fill). */
+  partAt(clientX: number, clientY: number, myId: string): BodyPart | null {
+    this.setPointer(clientX, clientY);
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const rig = this.players.get(myId);
+    if (!rig) return null;
+    const hit = this.raycaster.intersectObject(rig.body, true).find((h) => (h.object as THREE.Mesh).userData?.part);
+    return (hit?.object.userData.part as BodyPart | undefined) ?? null;
+  }
+
+  /**
+   * Pattern copy: render the view without this player's body, then project every paint cell
+   * of the body through the camera and take the colour behind it. Seen from that camera the
+   * body shows what it hides. Returns per-part cells ("" = off screen, keep old paint) and the
+   * colours seen, which become the camouflage target distribution.
+   */
+  capturePattern(playerId: string, camera: THREE.Camera = this.camera): { cells: PartCells; samples: string[] } | null {
+    const rig = this.players.get(playerId);
+    if (!rig) return null;
+    rig.group.visible = false;
+    this.renderer.render(this.scene, camera);
+    const gl = this.renderer.getContext();
+    const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    const pixels = new Uint8Array(size.x * size.y * 4);
+    gl.readPixels(0, 0, size.x, size.y, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    rig.group.visible = true;
+    // Put the normal frame straight back so the body never flickers out.
+    if (camera === this.camera) this.renderer.render(this.scene, this.camera);
+    rig.group.updateMatrixWorld(true);
+    const cells: PartCells = {};
+    const samples: string[] = [];
+    const point = new THREE.Vector3();
+    for (const part of BODY_PARTS) {
+      const mesh = rig.parts[part].mesh;
+      const geo = mesh.geometry;
+      if (!geo.boundingBox) geo.computeBoundingBox();
+      const box = geo.boundingBox!;
+      const radius = Math.max(box.max.x, box.max.z);
+      const out: string[] = [];
+      for (let row = 0; row < PAINT_GRID; row++) {
+        const y = box.max.y - (row + 0.5) / PAINT_GRID * (box.max.y - box.min.y);
+        for (let col = 0; col < PAINT_GRID; col++) {
+          const theta = (col + 0.5) / PAINT_GRID * Math.PI * 2;
+          point.set(-radius * Math.cos(theta), y, radius * Math.sin(theta)).applyMatrix4(mesh.matrixWorld).project(camera);
+          if (Math.abs(point.x) > 1 || Math.abs(point.y) > 1 || point.z > 1) {
+            out.push("");
+            continue;
+          }
+          const px = Math.min(size.x - 1, Math.floor((point.x + 1) / 2 * size.x));
+          const py = Math.min(size.y - 1, Math.floor((point.y + 1) / 2 * size.y));
+          const i = (py * size.x + px) * 4;
+          const color = quantizeRgb(pixels[i], pixels[i + 1], pixels[i + 2]);
+          out.push(color);
+          if ((row * PAINT_GRID + col) % 7 === 0) samples.push(color);
+        }
+      }
+      cells[part] = out;
+    }
+    return samples.length ? { cells, samples } : null;
+  }
+
+  /** Pattern copy for a practice bot: seen from the open side, the way an approaching hunter would. */
+  captureBotPattern(playerId: string): PartCells | null {
+    const rig = this.players.get(playerId);
+    if (!rig) return null;
+    rig.group.updateMatrixWorld(true);
+    const chest = new THREE.Vector3(0, 1.1, 0).applyMatrix4(rig.group.matrixWorld);
+    const forward = rig.group.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
+    const ray = new THREE.Raycaster();
+    const room = (dir: THREE.Vector3) => {
+      ray.set(chest, dir);
+      ray.far = 6;
+      return ray.intersectObjects(this.mapGroup.children, true)[0]?.distance ?? 6;
+    };
+    const ahead = room(forward);
+    const behind = room(forward.clone().negate());
+    const dir = ahead >= behind ? forward : forward.negate();
+    const cam = new THREE.PerspectiveCamera(60, this.camera instanceof THREE.PerspectiveCamera ? this.camera.aspect : 16 / 9, 0.1, 60);
+    cam.position.copy(chest).addScaledVector(dir, Math.max(1.2, Math.min(4.5, Math.max(ahead, behind) - 0.3)));
+    cam.position.y = Math.max(cam.position.y, 1.5);
+    cam.lookAt(chest);
+    cam.updateMatrixWorld(true);
+    return this.capturePattern(playerId, cam)?.cells ?? null;
   }
 
   aimPlayer(room: RoomState, myId: string, clientX?: number, clientY?: number): string {

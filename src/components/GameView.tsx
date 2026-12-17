@@ -24,7 +24,7 @@ import {
 } from "@/lib/config";
 import { drawBodyPreview } from "@/lib/engine/character";
 import { GameWorld } from "@/lib/engine/world";
-import { camouflageMeter, compactPaint } from "@/lib/camouflage";
+import { bakePaint, camouflageMeter, compactPaint, PAINT_GRID } from "@/lib/camouflage";
 import { pushRecentColor } from "@/lib/color";
 import { ColorWheel } from "./game/ColorWheel";
 import { getMap } from "@/lib/maps";
@@ -64,7 +64,7 @@ import { RoomSocialPanel } from "./game/RoomSocialPanel";
 import { ScoreTab } from "./game/ScoreTab";
 import { useRoomDirectorySync } from "./game/useRoomDirectorySync";
 
-type Tool = "brush" | "dropper" | "fill";
+type Tool = "brush" | "dropper" | "fill" | "pattern";
 
 const LOOK_SCALE_KEY = "camelon:lookScale";
 const BOT_TICK_HZ = 15;
@@ -146,6 +146,13 @@ export function GameView({
   const [locked, setLocked] = useState(false);
   const [color, setColor] = useState("#6b8f71");
   const [targetColor, setTargetColor] = useState("");
+  /** Colours seen by the last pattern copy; null after a plain dropper sample. */
+  const [targetSamples, setTargetSamples] = useState<string[] | null>(null);
+  const [mirror, setMirror] = useState(false);
+  const mirrorRef = useRef(mirror);
+  useEffect(() => {
+    mirrorRef.current = mirror;
+  }, [mirror]);
   const [roughness, setRoughness] = useState(0.7);
   const [recentColors, setRecentColors] = useState<string[]>([]);
   const pickColor = useCallback((hex: string) => {
@@ -154,7 +161,7 @@ export function GameView({
   }, []);
   const [targetRoughness, setTargetRoughness] = useState<number | null>(null);
   const [brush, setBrush] = useState(14);
-  const [tool, setTool] = useState<Tool>("dropper");
+  const [tool, setTool] = useState<Tool>("pattern");
   const [help, setHelp] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [poseRefusedAt, setPoseRefusedAt] = useState(0);
@@ -433,7 +440,12 @@ export function GameView({
           if (paintOpenRef.current) setTool("dropper");
           else if (!world.clinging()) toggleNearbyDoor();
         }
-        if (k === "b") setTool("brush");
+        if (paintOpenRef.current) {
+          if (k === "b") setTool("brush");
+          if (k === "g") setTool("fill");
+          if (k === "x") setTool("pattern");
+          if (k === "m") setMirror((v) => !v);
+        }
         if (paintOpenRef.current && (k === " " || k === "space")) {
           e.preventDefault();
           const surface = world.sampleSurface(lastMx, lastMy);
@@ -442,6 +454,7 @@ export function GameView({
             colorRef.current = surface.color;
             sampleOrigin = { x: world.localX, z: world.localZ };
             setTargetColor(surface.color);
+            setTargetSamples(null);
             setTargetRoughness(surface.roughness);
             setTool("brush");
             toolRef.current = "brush";
@@ -556,6 +569,7 @@ export function GameView({
         session.myId(),
         prev,
         dragging,
+        mirrorRef.current,
       );
       if (!next) return;
       const clipped = compactPaint(next);
@@ -647,6 +661,7 @@ export function GameView({
             colorRef.current = surface.color;
             sampleOrigin = { x: world.localX, z: world.localZ };
             setTargetColor(surface.color);
+            setTargetSamples(null);
             setTargetRoughness(surface.roughness);
             setTool("brush");
             toolRef.current = "brush";
@@ -654,8 +669,32 @@ export function GameView({
           return;
         }
         if (toolRef.current === "fill") {
-          session.me().set("fill", colorRef.current, true);
-          session.me().set("blobs", [], true);
+          // Shift+click floods the whole body; a plain click floods the part under the pointer.
+          const part = e.shiftKey ? null : world.partAt(e.clientX, e.clientY, me.id);
+          if (e.shiftKey) {
+            session.me().set("fill", colorRef.current, true);
+            session.me().set("blobs", [], true);
+          } else if (part) {
+            const blobs = (session.me().get("blobs") as PaintBlob[]) || [];
+            const fill = String(session.me().get("fill") ?? WHITE);
+            session.me().set("blobs", bakePaint(blobs, fill, { [part]: Array<string>(PAINT_GRID ** 2).fill(colorRef.current) }), true);
+          }
+          return;
+        }
+        if (toolRef.current === "pattern") {
+          const copy = world.capturePattern(me.id);
+          if (!copy) return;
+          const blobs = (session.me().get("blobs") as PaintBlob[]) || [];
+          const fill = String(session.me().get("fill") ?? WHITE);
+          session.me().set("blobs", bakePaint(blobs, fill, copy.cells), true);
+          const counts = new Map<string, number>();
+          for (const c of copy.samples) counts.set(c, (counts.get(c) ?? 0) + 1);
+          const main = [...counts].sort((a, b) => b[1] - a[1])[0][0];
+          const surface = world.sampleSurface(e.clientX, e.clientY);
+          sampleOrigin = { x: world.localX, z: world.localZ };
+          setTargetColor(main);
+          setTargetSamples(copy.samples);
+          if (surface) setTargetRoughness(surface.roughness);
           return;
         }
         paintHeld = true;
@@ -814,6 +853,7 @@ export function GameView({
           session.me().set("alive", role !== "spectator", true);
           session.me().set("ready", session.kind === "practice", true);
           setTargetColor("");
+        setTargetSamples(null);
           setTargetRoughness(null);
           setPaintOpen(false);
           world.exitWatch();
@@ -865,7 +905,10 @@ export function GameView({
         if (botSimDt >= 1 / BOT_TICK_HZ) {
           const simDt = Math.min(0.25, botSimDt);
           botSimDt = 0;
-          tickSoloBots(session, map, room, simDt, session.serverNow());
+          tickSoloBots(session, map, room, simDt, session.serverNow(), (id, blobs, fill) => {
+            const cells = world.captureBotPattern(id);
+            return cells && bakePaint(blobs, fill, cells);
+          });
           players = snapsFrom(session);
         }
       }
@@ -929,6 +972,7 @@ export function GameView({
       if (sampleOrigin && Math.hypot(moved.x - sampleOrigin.x, moved.z - sampleOrigin.z) > 2) {
         sampleOrigin = undefined;
         setTargetColor("");
+        setTargetSamples(null);
         setTargetRoughness(null);
       }
       // A caught player bursts off the wall: drop the cling so the ghost can roam.
@@ -1215,13 +1259,9 @@ export function GameView({
     !!me && !(isSearchRace(hud) && hud.phase === "hide") &&
     (watching || hud.phase === "lobby" || ((hud.phase === "hide" || hud.phase === "hunt") && (hiderAlive(hud, me.id) || myRole === "spectator")));
   const showPoses = !watching && (hud.phase === "lobby" || ((hud.phase === "hide" || hud.phase === "hunt") && myRole === "hider"));
-  const camouflage = camouflageMeter(
-    me?.fill ?? WHITE,
-    me?.blobs ?? [],
-    targetColor,
-    roughness,
-    targetRoughness ?? undefined,
-  );
+  const myFill = me?.fill ?? WHITE;
+  const myBlobs = me?.blobs;
+  const camouflage = camouflageMeter(myFill, myBlobs ?? [], targetColor, roughness, targetRoughness ?? undefined, targetSamples ?? undefined);
   // Surface finish is visible on remote bodies.
   useEffect(() => {
     if (Number(session.me().get("roughness") ?? 0.7) !== roughness) {
@@ -1297,6 +1337,7 @@ export function GameView({
     if (players.length < 2) return;
     session.setRoom(beginRound(room, players.map((p) => p.id), session.serverNow()));
     setTargetColor("");
+        setTargetSamples(null);
     setTargetRoughness(null);
   };
 
@@ -1841,24 +1882,28 @@ export function GameView({
               }}>술래 거리 보기</button>
               <button type="button" aria-label="오른쪽으로 돌려 보기" className="rounded-lg bg-white/10 px-3 py-2" onClick={() => { if (worldRef.current) worldRef.current.paintAngle += Math.PI / 4; }}>↷</button>
             </div>
-            <div className="paint-tools mt-2 flex gap-1">
+            <div className="paint-tools mt-2 grid grid-cols-2 gap-1">
               {(
                 [
-                  ["dropper", "스포이드"],
-                  ["brush", "붓"],
-                  ["fill", "통칠"],
+                  ["pattern", "무늬 복사", "X"],
+                  ["dropper", "스포이드", "E"],
+                  ["brush", "붓", "B"],
+                  ["fill", "부위 채우기", "G"],
                 ] as const
-              ).map(([id, label]) => (
+              ).map(([id, label, key]) => (
                 <button
                   key={id}
                   type="button"
+                  aria-pressed={tool === id}
                   onClick={() => setTool(id)}
-                  className={`flex-1 rounded-lg py-1 text-[12px] ${tool === id ? "bg-lime text-black" : "bg-white/10"}`}
+                  className={`flex items-center justify-between rounded-lg px-2 py-1 text-[12px] ${tool === id ? "bg-lime text-black" : "bg-white/10"}`}
                 >
-                  {label}
+                  <span>{label}</span>
+                  <kbd className="hidden text-[10px] opacity-60 sm:inline">{key}</kbd>
                 </button>
               ))}
             </div>
+
             <div className="paint-wheel">
               <ColorWheel value={color} onChange={pickColor} recent={recentColors} />
             </div>
@@ -1884,7 +1929,7 @@ export function GameView({
                 name="brushSize"
                 autoComplete="off"
                 min={6}
-                max={28}
+                max={56}
                 value={brush}
                 onChange={(e) => setBrush(Number(e.target.value))}
                 className="w-full"
@@ -1951,6 +1996,15 @@ export function GameView({
             <div className="paint-actions mt-2 flex gap-1">
               <button
                 type="button"
+                aria-pressed={mirror}
+                title="좌우 대칭 (M): 왼팔에 칠하면 오른팔에도"
+                onClick={() => setMirror((v) => !v)}
+                className={`flex-1 rounded-lg py-1 text-xs ${mirror ? "bg-lime text-black" : "bg-white/10"}`}
+              >
+                대칭 {mirror ? "켬" : "끔"}
+              </button>
+              <button
+                type="button"
                 className="flex-1 rounded-lg bg-white/10 py-1 text-xs"
                 onClick={() => {
                   session.me().set("fill", color, true);
@@ -1971,7 +2025,11 @@ export function GameView({
               </button>
             </div>
             <p className="mt-2 text-[11px] leading-snug text-white/65">
-              스포이드로 표면을 클릭하면 추천 색으로 저장되고 붓 도구로 자동 전환됩니다. 몸을 클릭한 채 드래그하면 선이 그어집니다.
+              {tool === "pattern"
+                ? "숨을 표면이 몸 뒤로 보이게 시점을 맞추고 화면을 클릭하면, 그 시점에서 몸 뒤에 보이는 무늬가 몸에 그대로 입혀집니다."
+                : tool === "fill"
+                  ? "몸의 부위(머리·몸통·팔·다리)를 클릭하면 그 부위만 채웁니다. Shift+클릭은 몸 전체."
+                  : "스포이드로 표면을 클릭하면 추천 색으로 저장되고 붓 도구로 자동 전환됩니다. 몸을 클릭한 채 드래그하면 선이 그어집니다."}
             </p>
           </aside>
         )}
@@ -2071,7 +2129,7 @@ export function GameView({
           <ol className="mt-3 list-decimal space-y-2 pl-4 text-sm text-white/80">
             <li>위치 → 자세 → 스포이드 → 페인트 순서가 정석입니다. 색만 맞추면 윤곽으로 들킵니다.</li>
             <li>WASD 걷기, Shift 달리기, Space 점프. 벽 앞에서 Space를 누르면 붙고, 붙은 뒤 E로 오르고 Q로 내려가며 Space로 뗍니다.</li>
-            <li>화면의 자세 버튼으로 몸의 형태를 고르고, F로 페인트를 엽니다. Space로 벽 색을 빨아 칠하고, T로 휘파람, V로 관전, E로 문을 엽니다. 열고 지나가면 닫힙니다.</li>
+            <li>화면의 자세 버튼으로 몸의 형태를 고르고, F로 페인트를 엽니다. 도구는 무늬 복사(X)·스포이드(E)·붓(B)·부위 채우기(G) 네 가지이고 M은 좌우 대칭입니다. 무늬 복사는 지금 시점에서 몸 뒤에 보이는 표면을 몸에 그대로 입힙니다. T로 휘파람, V로 관전, E로 문을 엽니다.</li>
             <li>위장도는 찍은 표면과의 유사도입니다. 몸의 윤곽과 무늬를 배경에 맞추세요. 사거리는 위장도와 관계없이 8m입니다.</li>
             <li>술래는 1인칭으로 맵을 수색합니다. 우클릭으로 3인칭을 전환하고, 가까이 조준해 맞히면 상대를 발견합니다. 멈춰 있는 대상을 쏘다 빗나가면 잠시 경직되니 확신할 때만 쏘세요. 움직이는 카멜레온은 바닥에 발자국을 남깁니다.</li>
             <li>수색이 시작되면 카멜레온은 달릴 수 없습니다. 멈춘 채 술래를 가까이서 속일수록 점수가 크게 오르고, 술래가 2m 안까지 왔다가 그냥 지나가면 아슬아슬 보너스를 받습니다. 술래 근처에서 도발(T)하고 10초 버티면 추가 점수입니다.</li>
