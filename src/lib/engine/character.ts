@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { WHITE } from "../config";
 import { PART_BASE, POSE_SHAPES } from "../poses";
-import { brushScale, PAINT_GRID, readUndercoat } from "../camouflage";
+import { brushScale, expandMirror, PAINT_GRID, readUndercoat } from "../camouflage";
 import { BODY_PARTS, BODY_SCALE, type BodyPart, type BodySize, type PaintBlob, type Pose } from "../types";
 
 export type PartLayer = {
@@ -97,7 +97,7 @@ function paintCanvas(ctx: CanvasRenderingContext2D, fill: string, blobs: PaintBl
   ctx.fillStyle = fill || WHITE;
   ctx.fillRect(0, 0, w, h);
   drawUndercoat(ctx, blobs, part, 0, 0, w, h);
-  for (const b of blobs) {
+  for (const b of expandMirror(blobs)) {
     if (b.part && b.part !== part) continue;
     if (!b.part && part !== "torso") continue;
     stampBlob(ctx, b, w, h, part);
@@ -284,7 +284,7 @@ export function setCharacterName(rig: CharacterRig, name: string) {
 
 export function applyPaint(rig: CharacterRig, fill: string, blobs: PaintBlob[]) {
   const last = blobs[blobs.length - 1];
-  const sig = `${fill}|${blobs.length}|${last?.part ?? ""}|${last?.c ?? ""}|${last?.x ?? 0}|${last?.y ?? 0}|${last?.r ?? 0}|${last?.tx ?? ""}|${last?.ty ?? ""}`;
+  const sig = `${fill}|${blobs.length}|${last?.part ?? ""}|${last?.c ?? ""}|${last?.x ?? 0}|${last?.y ?? 0}|${last?.r ?? 0}|${last?.tx ?? ""}|${last?.ty ?? ""}|${last?.m ? 1 : 0}`;
   if (rig.paintSig === sig) return;
   rig.fill = fill;
   rig.blobs = blobs;
@@ -523,6 +523,7 @@ export function extendPaint(
   color: string,
   part: BodyPart,
   dragging: boolean,
+  mirror = false,
 ): PaintBlob[] {
   const x = u;
   const y = 1 - v;
@@ -536,6 +537,7 @@ export function extendPaint(
     last.part === part &&
     last.c === color &&
     last.r === r &&
+    !!last.m === mirror &&
     // A hop of more than half the texture is the u seam, not a brush movement.
     Math.abs(endX - x) < 0.5 &&
     Math.hypot(endX - x, endY - y) < 0.45;
@@ -550,10 +552,10 @@ export function extendPaint(
     if (deviation < 0.006 && forward) {
       next[next.length - 1] = { ...last, tx: x, ty: y };
     } else {
-      next.push({ x: endX, y: endY, r, c: color, part, tx: x, ty: y });
+      next.push({ x: endX, y: endY, r, c: color, part, tx: x, ty: y, ...(mirror && { m: true }) });
     }
   } else {
-    next.push({ x, y, r, c: color, part, tx: x, ty: y });
+    next.push({ x, y, r, c: color, part, tx: x, ty: y, ...(mirror && { m: true }) });
   }
   applyPaint(rig, rig.fill, next);
   return next;
@@ -581,7 +583,7 @@ export function drawBodyPreview(
     drawUndercoat(ctx, blobs, id, box.x, box.y, box.w, box.h);
     ctx.strokeStyle = "rgba(0,0,0,0.25)";
     ctx.strokeRect(box.x, box.y, box.w, box.h);
-    for (const b of blobs) {
+    for (const b of expandMirror(blobs)) {
       if ((b.part || "torso") !== id) continue;
       stampBlob(
         ctx,

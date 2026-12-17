@@ -440,7 +440,7 @@ label:has(> select:focus-visible) {
   .paint-panel .paint-preview {
     grid-area: preview;
     width: auto;
-    max-height: 5.5rem;
+    max-height: 4.5rem;
     justify-self: center;
   }
 

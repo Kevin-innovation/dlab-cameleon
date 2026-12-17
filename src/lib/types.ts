@@ -56,6 +56,8 @@ export type PaintBlob = {
   part: BodyPart;
   tx?: number;
   ty?: number;
+  /** Painted with symmetry on: also paints the mirrored limb / side. */
+  m?: boolean;
   /** Older strokes, flattened once on the first remaining segment. */
   undercoat?: Partial<Record<BodyPart, string>>;
 };
