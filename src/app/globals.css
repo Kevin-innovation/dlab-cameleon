@@ -169,6 +169,60 @@ label:has(> select:focus-visible) {
   z-index: 1;
 }
 
+.lobby-content {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(6px, 1dvh, 12px);
+  padding: 10px;
+  scrollbar-width: thin;
+}
+
+.lobby-content > * {
+  flex-shrink: 0;
+}
+
+.lobby-group {
+  display: flex;
+  flex-direction: column;
+  flex-grow: 1;
+  padding: 7px;
+  background: rgb(0 0 0 / 22%);
+  border-radius: 12px;
+}
+
+.lobby-group:has(.lobby-settings) {
+  flex-grow: 3;
+}
+
+.lobby-group > .grid {
+  flex: 1;
+  grid-auto-rows: 1fr;
+}
+
+.lobby-settings > :last-child:nth-child(odd),
+.lobby-content ul > :last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+.lobby-panel button {
+  white-space: nowrap;
+}
+
+@media (max-height: 780px) {
+  .lobby-content {
+    gap: 5px;
+    padding: 8px;
+  }
+
+  .lobby-settings > label {
+    min-height: 28px;
+  }
+
+  .lobby-content li {
+    padding-block: 2px;
+  }
+}
+
 .room-social-shell {
   isolation: isolate;
 }

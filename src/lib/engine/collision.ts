@@ -103,6 +103,7 @@ export function poseHeight(pose: string) {
   if (pose === "huddle") return 1.0;
   if (pose === "ball") return 1.1;
   if (pose === "lie") return 0.6;
+  if (pose === "stick") return 2.1;
   // Stretch is 1.56× tall; the head must stop under low ceilings and door headers.
   if (pose === "stretch") return 2.5;
   return 1.72;
@@ -329,9 +330,12 @@ export function nearestSurface(
   z: number,
   boxes: Collider[],
   maxDist: number,
+  feetY = 0,
+  height = poseHeight("stick"),
 ): { x: number; z: number; nx: number; nz: number; dist: number; box: Collider } | null {
   let best: { x: number; z: number; nx: number; nz: number; dist: number; box: Collider } | null = null;
   for (const b of boxes) {
+    if (!yHitsBox(feetY, feetY + height, b)) continue;
     const surface = closestSurface(x, z, b);
     if (surface.inside || surface.dist > maxDist || surface.dist < 1e-6) continue;
     if (!best || surface.dist < best.dist) best = { ...surface, box: b };

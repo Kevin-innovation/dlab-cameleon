@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { camouflageMeter, compactPaint, hunterVisibility, lightLevelAt, materialMatch } from "../camouflage";
-import { blocked, circleHitsBox, moveWithSlide, nearestSurface, probesBlocked, resolveStuck } from "../engine/collision";
+import { doorColliders, getMap, mapColliders } from "../maps";
+import { blocked, circleHitsBox, headHit, poseHeight, moveWithSlide, nearestSurface, probesBlocked, resolveStuck } from "../engine/collision";
 import type { Collider, PaintBlob } from "../types";
 
 const BOUNDS = { w: 40, d: 30 };
@@ -136,4 +137,25 @@ describe("pose probes", () => {
     // Same spot facing away: clear.
     expect(probesBlocked("crouch", 4.3, 10, Math.PI / 2, [wall], 0, 1.25)).toBe(false);
   });
+});
+
+it("keeps tree crowns above the walking path and stops a climber at their underside", () => {
+  const farm = getMap("farm");
+  const boxes = mapColliders(farm);
+  const crowns = farm.boxes.filter((b) => b.shape === "sphere" && b.pattern === "leaves");
+  expect(crowns.length).toBeGreaterThan(0);
+  for (const tree of crowns) {
+    const x = tree.x + 0.43;
+    const base = tree.y - tree.h / 2;
+    expect(nearestSurface(x, tree.z, boxes, 0.9)?.box.maxY).toBeLessThan(tree.y);
+    expect(headHit(x, tree.z, 0.2, poseHeight("stick"), base + 0.1, boxes)).toBeCloseTo(base);
+  }
+});
+
+it("opens the collision leaf toward the same side as the rendered door", () => {
+  for (const door of getMap("mansion").doors) {
+    const tip = doorColliders(door, true).at(-1)!;
+    if (door.along === "x") expect(tip.maxZ).toBeLessThan(door.z);
+    else expect(tip.minX).toBeGreaterThan(door.x);
+  }
 });

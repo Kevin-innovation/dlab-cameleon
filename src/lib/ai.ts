@@ -1,7 +1,7 @@
 import { SHOT_COOLDOWN, TAG_RANGE, WHITE } from "./config";
-import { colorMatch, hunterVisibility, lightLevelAt } from "./camouflage";
+import { hunterVisibility, lightLevelAt } from "./camouflage";
 import { gatherPositions } from "./gather";
-import { blocked, moveWithSlide, poseHeight, poseRadius } from "./engine/collision";
+import { blocked, blockedByBoxes, moveWithSlide, poseHeight, poseRadius, probesBlocked } from "./engine/collision";
 import { doorColliders, mapColliders } from "./maps";
 import { findPath, NAV_HEAD_HEIGHT, NAV_STEP_HEIGHT, navGridFor, sightClear, sightGridFor, type NavGrid } from "./nav";
 import { snapsFrom } from "./session/types";
@@ -10,6 +10,7 @@ import type { Session, SessionPlayer } from "./session";
 import type { Collider, GameMap, PaintBlob, Pose, RoomState } from "./types";
 
 type HideSpot = {
+  yaw: number;
   x: number;
   z: number;
   pose: Pose;
@@ -39,6 +40,7 @@ type Brain = {
   searchSpotIndex: number;
   pauseUntil: number;
   paintStartedAt: number;
+  paintFrom?: string;
   paintDuration: number;
   route: Point[];
   routeIndex: number;
@@ -115,7 +117,7 @@ const DOOR_RETRY_MS = 2200;
 function openDoorAhead(session: Session, map: GameMap, room: RoomState, p: SessionPlayer, br: Brain, x: number, z: number, now: number) {
   if (now <= br.doorAt) return;
   const door = (map.doors ?? []).find((d) => !room.doors?.[d.id] && Math.hypot(d.x - x, d.z - z) < DOOR_REACH_BOT);
-  if (!door) return;
+  if (!door || session.getRoom().doors[door.id]) return;
   br.doorAt = now + DOOR_RETRY_MS;
   session.callDoor(door.id, p.id);
 }
@@ -220,67 +222,71 @@ export function followGoal(
   };
 }
 
+// Count the approaches from which a hunter can see the head over or around nearby cover.
+function exposure(map: GameMap, cols: Collider[], x: number, z: number, height: number) {
+  const nearby = cols.filter((c) => c.minX < x + 5 && c.maxX > x - 5 && c.minZ < z + 5 && c.maxZ > z - 5);
+  let visible = 0;
+  let approaches = 0;
+  for (let i = 0; i < 16; i++) {
+    const angle = i * Math.PI / 8;
+    const dx = Math.cos(angle);
+    const dz = Math.sin(angle);
+    const range = i % 2 ? 3 : 4.5;
+    if (blocked(x + dx * range, z + dz * range, poseRadius("stand"), nearby, map)) continue;
+    approaches++;
+    let hidden = false;
+    for (let d = 0.15; d < range; d += 0.15) {
+      const y = height + (1.58 - height) * d / range;
+      if (blockedByBoxes(x + dx * d, z + dz * d, 0.04, nearby, y - 0.06, y + 0.06)) {
+        hidden = true;
+        break;
+      }
+    }
+    if (!hidden) visible++;
+  }
+  return approaches ? visible / approaches : 1;
+}
+
 export function hideSpot(map: GameMap, i: number, round: number): HideSpot {
-  const props = map.boxes.filter((b) => b.collide && !b.role && b.h >= 0.55 && b.h <= 3.4 && b.w < map.w * 0.2 && b.d < map.d * 0.2);
+  const props = map.boxes.filter((b) => b.collide && !b.role && b.y - b.h / 2 < 0.4 &&
+    b.h >= 0.85 && Math.min(b.w, b.d) >= 0.5 && Math.max(b.w, b.d) >= 1 && !b.rotation);
   const rnd = mul(`spot${i}${map.id}${round}`);
-  const fallback: GameMap["boxes"][number] = {
-    x: map.w * (0.2 + rnd() * 0.6),
-    y: 0.5,
-    z: map.d * (0.2 + rnd() * 0.6),
-    w: 1,
-    h: 1,
-    d: 1,
-    color: "#6b4a32",
-  };
-  const p = props[Math.floor(rnd() * Math.max(1, props.length))] ?? fallback;
-  const obstacleW = p.collider?.w ?? p.w;
-  const obstacleD = p.collider?.d ?? p.d;
-  const side = Math.floor(rnd() * 4);
-  const pad = 0.55 + rnd() * 0.35;
   const start = map.spawns[i % map.spawns.length];
   const grid = navGridFor(map, poseRadius("stand") + NAV_MARGIN);
   const cols = mapColliders(map);
-  let { x, z } = start;
-  for (let k = 0; k < 4; k++) {
-    const direction = (side + k) % 4;
-    const candidate = {
-      x: p.x + [1, -1, 0, 0][direction] * (obstacleW / 2 + pad),
-      z: p.z + [0, 0, 1, -1][direction] * (obstacleD / 2 + pad),
-    };
-    if (blocked(candidate.x, candidate.z, poseRadius("stand") + NAV_MARGIN, cols, map, 0, NAV_HEAD_HEIGHT)) continue;
-    if (!findPath(grid, start, candidate).length) continue;
-    ({ x, z } = candidate);
-    break;
+  let best: HideSpot | undefined;
+  const first = Math.floor(rnd() * props.length);
+  for (let k = 0; k < props.length && (k < 4 || !best); k++) {
+    const p = props[(first + k) % props.length];
+    const w = p.collider?.w ?? p.w;
+    const d = p.collider?.d ?? p.d;
+    const h = p.collider?.h ?? p.h;
+    for (const [nx, nz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if ((nx ? d : w) < 0.9) continue;
+      const x = p.x + nx * (w / 2 + 0.46);
+      const z = p.z + nz * (d / 2 + 0.46);
+      if (blocked(x, z, poseRadius("stand") + NAV_MARGIN, cols, map)) continue;
+      // Navigation assumes open doors. A hideout must also clear the full swing of each leaf.
+      if (map.doors.some((door) => {
+        const dx = x - door.x;
+        const dz = z - door.z;
+        const along = door.along === "x" ? dx : dz;
+        const across = door.along === "x" ? -dz : dx;
+        return across > -0.65 && Math.hypot(along + door.w / 2, across) < door.w + 0.75;
+      })) continue;
+      const yaw = Math.atan2(-nx, -nz);
+      const poses: Pose[] = h < 1.2 ? ["ball", "huddle"] : h < 1.6 ? ["huddle", "ball"] : ["sit", "crouch", "huddle"];
+      const pose = poses.find((key) => !probesBlocked(key, x, z, yaw, cols, 0, poseHeight(key)));
+      if (!pose) continue;
+      const head = pose === "ball" ? 0.75 : pose === "huddle" ? 0.9 : 1.15;
+      const visible = exposure(map, cols, x, z, head);
+      const quality = 94 - visible * 50 - lightLevelAt(map, x, z) * 6 + rnd() * 3;
+      if (best && quality <= best.quality) continue;
+      if (!findPath(grid, start, { x, z }).length) continue;
+      best = { x, z, yaw, pose, quality, fill: p.color, palette: [...new Set([p.color, ...(p.colors ?? [])])] };
+    }
   }
-  const poses: Pose[] = ["stick", "crouch", "sit", "lie", "stretch", "stick"];
-  const fill = p.color || "#6b4a32";
-  const palette = [...new Set([fill, ...(p.colors ?? [])])];
-  const hunter = map.hunterSpawns[0] ?? { x: map.w / 2, z: map.d / 2 };
-  const distanceFromHunter = Math.hypot(x - hunter.x, z - hunter.z);
-  const covered = !clearSight(map, hunter.x, hunter.z, x, z, []);
-  const paletteMatch =
-    palette.slice(1).reduce((sum, color) => sum + colorMatch(fill, color), 0) / Math.max(1, palette.length - 1);
-  // Dark rooms are worth seeking out; bright ones (windows, lit offices) are not.
-  const shade = Math.round((0.6 - lightLevelAt(map, x, z)) * 12);
-  const quality = Math.max(
-    68,
-    Math.min(
-      94,
-      Math.round(72 + Math.min(12, distanceFromHunter * 0.45) + (covered ? 8 : 0) + paletteMatch * 0.08 + shade),
-    ),
-  );
-  // A pose whose collision footprint does not fit here (lying between a wall and a
-  // cabinet) would render inside the furniture; fall back to a compact pose.
-  const wanted = poses[Math.floor(rnd() * poses.length)];
-  const fits = !blocked(x, z, poseRadius(wanted), cols, map, 0, poseHeight(wanted));
-  return {
-    x,
-    z,
-    pose: fits ? wanted : "crouch",
-    fill,
-    palette,
-    quality,
-  };
+  return best ?? { ...start, yaw: 0, pose: "crouch", quality: 0, fill: map.floor, palette: [map.floor] };
 }
 
 function blobsFor(fill: string, palette: string[], i: number): PaintBlob[] {
@@ -334,10 +340,13 @@ function mixHex(from: string, to: string, amount: number) {
 }
 
 function applyBotPaint(p: SessionPlayer, br: Brain, now: number) {
-  if (!br.paintStartedAt) br.paintStartedAt = now;
+  if (!br.paintStartedAt) {
+    br.paintStartedAt = now;
+    br.paintFrom = String(p.get("fill") ?? WHITE);
+  }
   const progress = Math.max(0, Math.min(1, (now - br.paintStartedAt) / br.paintDuration));
   const blobCount = progress <= 0 ? 0 : Math.max(1, Math.ceil(br.blobs.length * progress));
-  p.set("fill", mixHex(WHITE, br.fill, progress));
+  p.set("fill", mixHex(br.paintFrom ?? WHITE, br.fill, progress));
   p.set("blobs", br.blobs.slice(0, blobCount));
   p.set("camoScore", Math.round(br.camoScore * progress));
   return progress >= 1;
@@ -358,7 +367,7 @@ export function resetSoloBots(session: Session, map: GameMap, room: RoomState) {
     const role = roleOf(room, p.id);
     const candidates = [hideSpot(map, i, room.round), hideSpot(map, i + 13, room.round), hideSpot(map, i + 29, room.round)];
     if (role === "hider") {
-      for (let k = 1; k <= 5 && !candidates.some(available); k++) {
+      for (let k = 1; k <= 5 && !candidates.some((spot) => spot.quality >= 72 && available(spot)); k++) {
         candidates.push(hideSpot(map, i + 32 * k, room.round));
       }
     }
@@ -607,14 +616,17 @@ export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt
           br.routeKey = "";
         }
         const threat = snaps
-          .filter((s) => s.hunter && s.id !== p.id && clearSight(map, s.x, s.z, x, z, doorCols))
+          .filter((s) => s.hunter && s.id !== p.id &&
+            (s.x - x) * Math.sin(s.yaw) + (s.z - z) * Math.cos(s.yaw) > 0 &&
+            clearSight(map, s.x, s.z, x, z, doorCols))
           .map((hunter) => ({ hunter, distance: Math.hypot(hunter.x - x, hunter.z - z) }))
           .sort((a, b) => a.distance - b.distance)[0];
         if (br.settled && threat && threat.distance < 3.6 && now >= br.nextDecisionAt && now - br.huntStartedAt > 4500) {
           const choices = br.searchSpots
             .map((spot, index) => {
-              if (index === br.searchSpotIndex) return null;
+              if (index === br.searchSpotIndex || snaps.some((s) => s.id !== p.id && Math.hypot(s.x - spot.x, s.z - spot.z) < 1)) return null;
               const distanceFromHunter = Math.hypot(spot.x - threat.hunter.x, spot.z - threat.hunter.z);
+              if (distanceFromHunter < threat.distance + 1) return null;
               const hiddenFromHunter = !clearSight(map, threat.hunter.x, threat.hunter.z, spot.x, spot.z, doorCols);
               return {
                 spot,
@@ -643,7 +655,12 @@ export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt
         }
       } else {
         br.huntStartedAt = 0;
-        br.behavior = "scouting";
+        if (!br.settled) br.behavior = "scouting";
+        if (br.searchSpotIndex !== finalIndex && room.phaseEndsAt - now <= 16000) {
+          br.searchSpotIndex = finalIndex;
+          br.route = [];
+          br.pauseUntil = 0;
+        }
       }
       if (room.phase === "hunt" && !br.settled && br.behavior !== "fleeing") {
         br.searchSpotIndex = finalIndex;
@@ -651,6 +668,7 @@ export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt
         br.tz = finalSpot.z;
         br.pose = finalSpot.pose;
       }
+      if (br.settled && br.behavior === "hiding") continue;
       const target = br.searchSpots[br.searchSpotIndex];
       if (target) {
         br.tx = target.x;
@@ -675,7 +693,6 @@ export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt
         const arrivedAtSpot = moved.arrived;
         if (arrivedAtSpot && room.phase === "hunt") {
           br.settled = true;
-          br.behavior = "hiding";
           br.pauseUntil = 0;
         }
         if (room.phase === "hide" && !arrivedAtSpot) {
@@ -686,28 +703,15 @@ export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt
         p.set("z", z);
         p.set("yaw", yaw);
         p.set("pose", "stand");
-        p.set("fill", WHITE);
-        p.set("blobs", []);
         p.set("camoScore", 0);
         if (!arrivedAtSpot || room.phase === "hunt") br.paintStartedAt = 0;
       }
       if (moved.arrived) {
         if (!br.settled && room.phase === "hide") {
           br.pauseUntil ||= now + 950 + ((br.patrol + br.searchSpotIndex) % 3) * 350;
-          const finalWindow = Math.max(10000, Math.min(16000, room.hideTime * 330));
           const lastSpot = br.searchSpotIndex >= br.searchSpots.length - 1;
-          if (!lastSpot && now >= br.pauseUntil && now < room.phaseEndsAt - finalWindow) {
+          if (!lastSpot && now >= br.pauseUntil) {
             br.searchSpotIndex += 1;
-            br.pauseUntil = 0;
-            br.route = [];
-            br.routeKey = "";
-            continue;
-          }
-          if (!lastSpot && now >= room.phaseEndsAt - finalWindow && finalSpot) {
-            br.searchSpotIndex = finalIndex;
-            br.tx = finalSpot.x;
-            br.tz = finalSpot.z;
-            br.pose = finalSpot.pose;
             br.pauseUntil = 0;
             br.route = [];
             br.routeKey = "";
@@ -723,10 +727,12 @@ export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt
           continue;
         }
         p.set("moving", false);
+        p.set("yaw", target.yaw);
         p.set("x", br.tx);
         p.set("z", br.tz);
         const painted = applyBotPaint(p, br, now);
         p.set("pose", painted ? br.pose : "crouch");
+        if (painted) br.behavior = "hiding";
       }
     }
   }
