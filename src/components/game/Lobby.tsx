@@ -148,6 +148,31 @@ export const Lobby = memo(function Lobby({
           );
         })}
       </ul>
+      {room.allowCube !== false && (
+        <div className="lobby-group">
+          <div id="body-shape-label" className="text-xs text-white/60">체형</div>
+          <div className="mt-1 grid grid-cols-2 gap-1.5" role="group" aria-labelledby="body-shape-label">
+            {([
+              ["human", "사람형", "자세 11종 · 벽붙기"],
+              ["cube", "큐브", "0.9m 상자 · 사물 사이에 섞임"],
+            ] as const).map(([id, label, hint]) => {
+              const active = (me?.shape ?? "human") === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => session.me().set("shape", id, true)}
+                  className={`min-h-10 rounded-lg text-xs leading-tight ${active ? "bg-lime text-black" : "bg-white/10"}`}
+                >
+                  {label}
+                  <span className="block text-[10px] opacity-70">{hint}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
       {room.allowBodySizes !== false && (
         <div className="lobby-group">
           <div id="body-size-label" className="text-xs text-white/60">몸 크기</div>
@@ -330,6 +355,13 @@ export const Lobby = memo(function Lobby({
             disabled={!host}
             checked={room.allowBodySizes !== false}
             onChange={(allowBodySizes) => session.patchRoom({ allowBodySizes })}
+          />
+          <CheckRow
+            label="큐브 체형 허용"
+            name="allowCube"
+            disabled={!host}
+            checked={room.allowCube !== false}
+            onChange={(allowCube) => session.patchRoom({ allowCube })}
           />
           {session.kind === "online" && (
             <CheckRow

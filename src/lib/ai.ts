@@ -8,6 +8,7 @@ import { snapsFrom } from "./session/types";
 import { isSearchRace, withImprints, hiderAlive, isHunter, isStunned, roleOf, roleSpawn } from "./round";
 import type { Session, SessionPlayer } from "./session";
 import type { Collider, GameMap, PaintBlob, Pose, RoomState } from "./types";
+import { poseForShape } from "./types";
 
 type HideSpot = {
   yaw: number;
@@ -42,6 +43,8 @@ type Brain = {
   paintStartedAt: number;
   paintFrom?: string;
   paintDuration: number;
+  /** Cube-bodied bot: its poses map onto the three cube poses. */
+  cube: boolean;
   /** paintStartedAt of the hiding spot the bot already pattern-copied (0 = not yet). */
   patternedAt?: number;
   route: Point[];
@@ -344,6 +347,8 @@ function mixHex(from: string, to: string, amount: number) {
 /** Bakes a pattern copy for a bot standing at its hiding spot; null when the view cannot be captured. */
 export type BotPatternCopy = (botId: string, blobs: PaintBlob[], fill: string) => PaintBlob[] | null;
 
+const shaped = (br: Brain, pose: Pose) => (br.cube ? poseForShape("cube", pose) : pose);
+
 function applyBotPaint(p: SessionPlayer, br: Brain, now: number, copy?: BotPatternCopy) {
   if (!br.paintStartedAt) {
     br.paintStartedAt = now;
@@ -355,7 +360,7 @@ function applyBotPaint(p: SessionPlayer, br: Brain, now: number, copy?: BotPatte
   p.set("blobs", br.blobs.slice(0, blobCount));
   p.set("camoScore", Math.round(br.camoScore * progress));
   // Once posed at the spot, copy the surface pattern the way a player would: better camouflage.
-  if (progress >= 1 && copy && p.get("pose") === br.pose && br.patternedAt !== br.paintStartedAt) {
+  if (progress >= 1 && copy && p.get("pose") === shaped(br, br.pose) && br.patternedAt !== br.paintStartedAt) {
     br.patternedAt = br.paintStartedAt;
     const baked = copy(p.id, br.blobs, br.fill);
     if (baked) {
@@ -407,7 +412,11 @@ export function resetSoloBots(session: Session, map: GameMap, room: RoomState) {
     p.set("tauntSeq", 0);
     p.set("twin", null);
     p.set("shootSeq", 0);
+    // Every third hiding bot takes the cube body when the host allows it.
+    const cube = role === "hider" && room.allowCube !== false && i % 3 === 2;
+    p.set("shape", cube ? "cube" : "human");
     brains.set(p.id, {
+      cube,
       tx: finalSpot.x,
       tz: finalSpot.z,
       pose: finalSpot.pose,
@@ -727,7 +736,7 @@ export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt
         p.set("x", x);
         p.set("z", z);
         p.set("yaw", yaw);
-        p.set("pose", "stand");
+        p.set("pose", shaped(br, "stand"));
         p.set("camoScore", 0);
         if (!arrivedAtSpot || room.phase === "hunt") br.paintStartedAt = 0;
       }
@@ -745,7 +754,7 @@ export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt
           br.settled = lastSpot;
         }
         if (!br.settled) {
-          p.set("pose", "stand");
+          p.set("pose", shaped(br, "stand"));
           p.set("fill", WHITE);
           p.set("blobs", []);
           p.set("camoScore", 0);
@@ -756,7 +765,7 @@ export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt
         p.set("x", br.tx);
         p.set("z", br.tz);
         const painted = applyBotPaint(p, br, now, copy);
-        p.set("pose", painted ? br.pose : "crouch");
+        p.set("pose", shaped(br, painted ? br.pose : "crouch"));
         if (painted) br.behavior = "hiding";
       }
     }

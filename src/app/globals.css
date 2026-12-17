@@ -472,6 +472,11 @@ label:has(> select:focus-visible) {
     grid-area: brush;
   }
 
+  /* No row for it in the landscape grid; the option stays on (its default). */
+  .paint-panel .paint-auto-finish {
+    display: none;
+  }
+
   .paint-panel .paint-meter {
     grid-area: meter;
     max-height: max(5rem, calc(100dvh - 15rem));

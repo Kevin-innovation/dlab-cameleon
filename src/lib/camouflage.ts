@@ -170,7 +170,7 @@ function nearest(color: string, pool: Iterable<string>) {
  * cell should fit some surface colour, and every surface colour should appear on the body —
  * so a single flat colour on a patterned wall scores below a copied pattern.
  */
-function paintStats(fill: string, blobs: PaintBlob[], target: string, samples: readonly string[] = [target]) {
+function paintStats(fill: string, blobs: PaintBlob[], target: string, samples: readonly string[] = [target], parts: readonly BodyPart[] = BODY_PARTS) {
   const painted = fill.toLowerCase() !== WHITE;
   const pool = [...new Set(samples)];
   const forward = new Map<string, number>();
@@ -180,7 +180,7 @@ function paintStats(fill: string, blobs: PaintBlob[], target: string, samples: r
   };
   const bodyColors = new Map<string, number>();
   let area = 0, covered = 0, matched = 0;
-  for (const part of BODY_PARTS) {
+  for (const part of parts) {
     const { su, sv } = brushScale(part);
     const weight = 1 / (su * sv);
     const cells = blobs.length ? paintCells(blobs, part) : Array<string>(PAINT_GRID ** 2).fill("");
@@ -218,8 +218,10 @@ export function camouflageMeter(
   roughness?: number,
   targetRoughness?: number,
   targetSamples?: readonly string[],
+  /** Parts the body shows (a cube body is only its torso box). */
+  parts?: readonly BodyPart[],
 ): CamouflageMeter {
-  const { coverage, match } = paintStats(fill, blobs, targetColor, targetSamples?.length ? targetSamples : [targetColor]);
+  const { coverage, match } = paintStats(fill, blobs, targetColor, targetSamples?.length ? targetSamples : [targetColor], parts);
   if (!targetColor) {
     return {
       score: null,

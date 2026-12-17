@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { WHITE } from "../config";
 import { PART_BASE, POSE_SHAPES } from "../poses";
 import { brushScale, expandMirror, PAINT_GRID, readUndercoat } from "../camouflage";
-import { BODY_PARTS, BODY_SCALE, type BodyPart, type BodySize, type PaintBlob, type Pose } from "../types";
+import { BODY_PARTS, BODY_SCALE, isCubePose, type BodyPart, type BodySize, type PaintBlob, type Pose } from "../types";
 
 export type PartLayer = {
   id: BodyPart;
@@ -38,7 +38,17 @@ export type CharacterRig = {
   shootUntil: number;
   shootSeq: number;
   catching: boolean;
+  /** Torso geometries: the capsule of the human body and the box of the cube body. */
+  torsoGeo: { human: THREE.BufferGeometry; cube: THREE.BufferGeometry };
 };
+
+/** Show the cube body (torso becomes the box, the other parts hide) or the human one. */
+function applyShape(rig: CharacterRig, cube: boolean) {
+  const torso = rig.parts.torso.mesh;
+  const geo = cube ? rig.torsoGeo.cube : rig.torsoGeo.human;
+  if (torso.geometry !== geo) torso.geometry = geo;
+  for (const [name, part] of Object.entries(rig.parts)) part.mesh.visible = cube ? name === "torso" : true;
+}
 
 function strokePath(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number, ru: number, rv: number) {
   // Draw an elliptical brush by stroking in a squashed coordinate system.
@@ -189,7 +199,9 @@ function makePart(id: BodyPart, geo: THREE.BufferGeometry, playerId: string): Pa
     map: texture,
     roughness: 0.72,
     metalness: 0.04,
-    transparent: true,
+    // Opaque unless ghosted: a permanently transparent body sorts against the scene each frame
+    // and its outline flickers, which gives a hidden player away.
+    transparent: false,
     opacity: 1,
   });
   const mesh = new THREE.Mesh(geo, mat);
@@ -204,7 +216,8 @@ export function createCharacter(name: string, playerId: string): CharacterRig {
   const group = new THREE.Group();
   const body = new THREE.Group();
 
-  const torso = makePart("torso", new THREE.CapsuleGeometry(0.22, 0.55, 6, 12), playerId);
+  const torsoGeo = { human: new THREE.CapsuleGeometry(0.22, 0.55, 6, 12), cube: new THREE.BoxGeometry(0.9, 0.9, 0.9) };
+  const torso = makePart("torso", torsoGeo.human, playerId);
   torso.mesh.position.y = 1.0;
   const head = makePart("head", new THREE.SphereGeometry(0.2, 16, 12), playerId);
   head.mesh.position.y = 1.52;
@@ -265,6 +278,7 @@ export function createCharacter(name: string, playerId: string): CharacterRig {
     shootUntil: 0,
     shootSeq: 0,
     catching: false,
+    torsoGeo,
   };
 }
 
@@ -320,9 +334,10 @@ export function applyBodySize(rig: CharacterRig, size: BodySize) {
 
 export function applyPose(rig: CharacterRig, pose: Pose) {
   rig.pose = pose;
-  // A body pressed flat on a wall must not throw a shadow onto that wall: the dark rim
-  // reads as a gap and makes the body look like it floats in front of the surface.
-  for (const part of Object.values(rig.parts)) part.mesh.castShadow = !rig.ghost && pose !== "stick";
+  applyShape(rig, isCubePose(pose));
+  // Clinging keeps its shadow: the body sits 2cm off the wall, so the shadow is a thin contact
+  // line that grounds it on the surface instead of a missing shadow that reads as a cut-out.
+  for (const part of Object.values(rig.parts)) part.mesh.castShadow = !rig.ghost;
   const b = rig.body;
   b.rotation.set(0, 0, 0);
   b.scale.set(1, 1, 1);
@@ -353,12 +368,13 @@ export function setGhostLook(rig: CharacterRig, ghost: boolean) {
   rig.ghost = ghost;
   for (const part of Object.values(rig.parts)) {
     const mat = part.mesh.material as THREE.MeshStandardMaterial;
-    mat.transparent = true;
+    mat.transparent = ghost;
     mat.opacity = ghost ? 0.28 : 1;
     mat.depthWrite = !ghost;
+    mat.needsUpdate = true;
     mat.emissive.set(ghost ? "#7ecbff" : "#000000");
     mat.emissiveIntensity = ghost ? 0.45 : 0;
-    part.mesh.castShadow = !ghost && rig.pose !== "stick";
+    part.mesh.castShadow = !ghost;
   }
   const vm = rig.visor.material as THREE.MeshStandardMaterial;
   vm.transparent = true;
@@ -408,7 +424,10 @@ export function animateCharacter(
     for (const part of Object.values(rig.parts)) {
       const mat = part.mesh.material as THREE.MeshStandardMaterial;
       // Solid and glowing while it bursts, whatever the ghost/stealth opacity says.
-      mat.transparent = true;
+      if (!mat.transparent) {
+        mat.transparent = true;
+        mat.needsUpdate = true;
+      }
       mat.opacity = 1;
       mat.depthWrite = true;
       mat.emissive.set(seconds < CATCH_SWELL_S ? "#ffe8a8" : "#ff2a2a");
@@ -421,6 +440,8 @@ export function animateCharacter(
     applyPose(rig, rig.pose);
     for (const part of Object.values(rig.parts)) {
       const mat = part.mesh.material as THREE.MeshStandardMaterial;
+      mat.transparent = opts.ghost;
+      mat.needsUpdate = true;
       mat.opacity = opts.ghost ? 0.28 : 1;
       mat.depthWrite = !opts.ghost;
       mat.emissive.set(opts.ghost ? "#7ecbff" : "#000000");
@@ -468,7 +489,8 @@ export function animateCharacter(
     rig.pose !== "sit" &&
     rig.pose !== "ball" &&
     rig.pose !== "stick" &&
-    rig.pose !== "huddle";
+    rig.pose !== "huddle" &&
+    !isCubePose(rig.pose);
   if (walkOn && !reducedMotion) rig.walkT += opts.dt * (opts.ghost ? 6.5 : 10);
   const swing = walkOn && !reducedMotion ? Math.sin(rig.walkT) * 0.7 : 0;
   const bob = walkOn && !reducedMotion ? Math.abs(Math.sin(rig.walkT)) * 0.05 : 0;

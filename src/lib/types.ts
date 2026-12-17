@@ -1,4 +1,10 @@
-export type Pose = "stand" | "crouch" | "sit" | "lie" | "stretch" | "ball" | "stick" | "lean" | "huddle" | "spread" | "upside";
+export type Pose =
+  | "stand" | "crouch" | "sit" | "lie" | "stretch" | "ball" | "stick" | "lean" | "huddle" | "spread" | "upside"
+  // Cube body: one 0.9m box that only turns (0° / 45°) or lies flat.
+  | "cube" | "cubeTilt" | "cubeFlat";
+
+export type BodyShape = "human" | "cube";
+export const isCubePose = (pose: string | undefined) => pose === "cube" || pose === "cubeTilt" || pose === "cubeFlat";
 
 export type Phase = "lobby" | "prepare" | "hide" | "hunt" | "reveal" | "result";
 
@@ -228,6 +234,8 @@ export type RoomState = {
   listWhilePlaying: boolean;
   /** Host allows petit/plump bodies (original: Petit only if the host allows). */
   allowBodySizes: boolean;
+  /** Host allows the cube body (separate from petit/plump sizes). */
+  allowCube: boolean;
   hunterCount: number;
   ammoEnabled: boolean;
   ammoCount: number;
@@ -279,6 +287,7 @@ export type PlayerSnap = {
   /** Surface finish 0 (glossy) .. 1 (matte); matched against the sampled surface. */
   roughness?: number;
   bodySize?: BodySize;
+  shape?: BodyShape;
 };
 
 export type BodySize = "petit" | "normal" | "plump";
@@ -320,3 +329,18 @@ export const POSES: { id: Pose; label: string; hint: string }[] = [
   { id: "spread", label: "팔 벌리기", hint: "넓은 벽면·액자" },
   { id: "upside", label: "거꾸로", hint: "천장·선반 밑" },
 ];
+
+export const CUBE_POSES: { id: Pose; label: string; hint: string }[] = [
+  { id: "cube", label: "상자", hint: "벽·가구 옆" },
+  { id: "cubeTilt", label: "45° 돌리기", hint: "모서리·기둥" },
+  { id: "cubeFlat", label: "납작", hint: "바닥·러그" },
+];
+
+/** The pose a body of `shape` shows for `pose`: cube bodies map human poses onto the three cube poses. */
+export function poseForShape(shape: BodyShape, pose: Pose): Pose {
+  if (shape === "human") return isCubePose(pose) ? "stand" : pose;
+  if (isCubePose(pose)) return pose;
+  if (pose === "lie" || pose === "ball" || pose === "huddle") return "cubeFlat";
+  if (pose === "lean" || pose === "spread") return "cubeTilt";
+  return "cube";
+}
