@@ -10,7 +10,9 @@ import {
   FORCED_TAUNT_MIN_SEC,
   DEFAULT_HIDE,
   DEFAULT_HUNT,
+  DEFAULT_MISS_PENALTY_SEC,
   DEFAULT_PREPARE,
+  MISS_PENALTY_MAX_SEC,
   MAX_PLAYERS,
   MIN_PLAYERS,
   REVEAL_TIME,
@@ -58,6 +60,9 @@ export function emptyRoom(): RoomState {
     ammoEnabled: false,
     ammoCount: DEFAULT_AMMO,
     ammo: {},
+    missPenaltySec: DEFAULT_MISS_PENALTY_SEC,
+    stuns: {},
+    stats: {},
     feed: [],
     taunts: [],
     doors: {},
@@ -83,6 +88,7 @@ export type RoomConfigPatch = Partial<
     | "allowBodySizes"
     | "ammoEnabled"
     | "ammoCount"
+    | "missPenaltySec"
   >
 >;
 
@@ -175,6 +181,9 @@ export function sanitizeRoom(input: RoomState): RoomState {
     ammoEnabled: Boolean(source.ammoEnabled),
     ammoCount: Math.floor(bounded(source.ammoCount, defaults.ammoCount, AMMO_MIN, AMMO_MAX)),
     ammo: source.ammo && typeof source.ammo === "object" ? source.ammo : {},
+    missPenaltySec: Math.round(bounded(source.missPenaltySec, defaults.missPenaltySec, 0, MISS_PENALTY_MAX_SEC) * 2) / 2,
+    stuns: source.stuns && typeof source.stuns === "object" ? source.stuns : {},
+    stats: source.stats && typeof source.stats === "object" ? source.stats : {},
     feed: Array.isArray(source.feed) ? source.feed.slice(-10) : [],
     taunts: Array.isArray(source.taunts) ? source.taunts.slice(-12) : [],
     doors: source.doors && typeof source.doors === "object" ? source.doors : {},
@@ -287,6 +296,8 @@ export function beginRound(
     caughtIds: [],
     missed: {},
     missedShown: {},
+    stuns: {},
+    stats: {},
     winner: undefined,
     lastTag: undefined,
     feed: [],
@@ -362,6 +373,11 @@ export function isGhost(room: RoomState, id: string) {
   return room.phase === "hunt" && !isSearchRace(room) && room.mode !== "infection" && room.caughtIds.includes(id) && !isHunter(room, id);
 }
 
+/** True while a hunter is frozen after a miss (room clock). */
+export function isStunned(room: Pick<RoomState, "stuns">, id: string, now: number) {
+  return (room.stuns?.[id] ?? 0) > now;
+}
+
 export function huntersHaveAmmo(room: RoomState, players: PlayerSnap[]) {
   if (!room.ammoEnabled) return true;
   return players.some((p) => isHunter(room, p.id) && (room.ammo[p.id] ?? 0) > 0);
@@ -378,6 +394,7 @@ export function processFire(
   if (room.phase !== "hunt") return { room };
   if (now >= room.phaseEndsAt || (room.mode === "clue" && now >= (room.clueEndsAt ?? Infinity))) return { room: tickRoom(room, players, now) };
   if (!isHunter(room, hunterId)) return { room };
+  if (isStunned(room, hunterId, now)) return { room };
   const left = room.ammo[hunterId] ?? 0;
   if (!isSearchRace(room) && room.ammoEnabled && left <= 0) return { room, empty: true };
 
@@ -423,6 +440,17 @@ export function processFire(
   }
 
   if (isSearchRace(room)) return { room: tagged ? advanceSearch(next, players, now) : room, tagged };
+
+  // A miss on a still target (or on nothing) freezes the hunter: shots must come from conviction,
+  // not spraying. Shooting at a running hider stays free, like the original ammo rule.
+  if (!tagged && !target?.moving && room.missPenaltySec > 0) {
+    const misfires = (next.stats?.[hunterId]?.misfires ?? 0) + 1;
+    next = {
+      ...next,
+      stuns: { ...next.stuns, [hunterId]: now + room.missPenaltySec * 1000 },
+      stats: { ...next.stats, [hunterId]: { ...next.stats?.[hunterId], misfires } },
+    };
+  }
 
   if (room.ammoEnabled) {
     // Original rules: a hit restores a round, a miss costs one, and shooting at a

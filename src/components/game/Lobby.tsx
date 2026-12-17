@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useState } from "react";
-import { SCORE_HUNT_WIN, SCORE_SURVIVE, SCORE_TAG } from "@/lib/config";
+import { NEAR_MISS_POINTS, SCORE_HUNT_WIN, SCORE_SURVIVE, SCORE_TAG, TAUNT_BONUS_POINTS } from "@/lib/config";
 import { hunterCountFor, isSearchRace } from "@/lib/round";
 import { getMap, MAPS } from "@/lib/maps";
 import type { Session } from "@/lib/session";
@@ -300,6 +300,23 @@ export const Lobby = memo(function Lobby({
             value={room.forcedTauntSec || 45}
             onChange={(forcedTauntSec) => session.patchRoom({ forcedTauntSec })}
           />
+          {!isSearchRace(room) && (
+            <label className={FIELD_ROW} title="멈춰 있는 대상을 쏘다 빗나가면 술래가 이 시간만큼 멈춥니다. 움직이는 대상은 제외">
+              <span className={FIELD_LABEL}>오발 경직</span>
+              <select
+                name="missPenaltySec"
+                autoComplete="off"
+                className={FIELD_SELECT}
+                disabled={!host}
+                value={room.missPenaltySec ?? 2.5}
+                onChange={(e) => session.patchRoom({ missPenaltySec: Number(e.target.value) })}
+              >
+                {[0, 1, 1.5, 2, 2.5, 3, 4, 5].map((sec) => (
+                  <option key={sec} value={sec} className="bg-[#121c17] text-paper">{sec ? `${sec}초` : "끔"}</option>
+                ))}
+              </select>
+            </label>
+          )}
           <CheckRow
             label="술래 3인칭"
             name="hunterTps"
@@ -356,7 +373,7 @@ export const Lobby = memo(function Lobby({
       </div>
       <p className="text-center text-[11px] text-white/65">
         {isSearchRace(room) ? "발견 +80 · 시간 보너스 최대 +40 · 생존 +60" :
-          `발견 +${SCORE_TAG} · 생존 +${SCORE_SURVIVE} · 술래 승 +${SCORE_HUNT_WIN} · 속임 ≤10/초`}
+          `발견 +${SCORE_TAG} · 생존 +${SCORE_SURVIVE} · 술래 승 +${SCORE_HUNT_WIN} · 근거리 속임 ≤25/초 · 아슬아슬 +${NEAR_MISS_POINTS} · 도발 버티기 +${TAUNT_BONUS_POINTS}`}
       </p>
       </div>
       <footer className="flex shrink-0 items-center gap-2 border-t border-white/10 bg-[#16251e] p-2.5">

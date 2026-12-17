@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { GRAVITY, JUMP_SPEED, LOOK_SENS, PAINT_SPEED, PLAYER_SPEED, RUN_SPEED, SNEAK_SPEED, WHITE } from "../config";
+import { FOOTPRINT_EVERY_MS, FOOTPRINT_FADE_MS, GRAVITY, JUMP_SPEED, LOOK_SENS, PAINT_SPEED, PLAYER_SPEED, RUN_SPEED, SNEAK_SPEED, WHITE } from "../config";
 import { BOX_COLLIDE_OUTSET, DOOR_OPEN_ANGLE, doorColliders, getMap, mapColliders } from "../maps";
 import type { BodyPart, BoxDef, Collider, DoorDef, GameMap, PaintBlob, PlayerSnap, Pose, PropKind, RoomState } from "../types";
 import { isSearchRace, hiderAlive, isGhost, isHunter } from "../round";
@@ -111,6 +111,8 @@ export class GameWorld {
   } | null = null;
   /** Local player's body size; scales collision radius, height and camera eye height. */
   bodySize: BodySize = "normal";
+  /** Top ground speed (m/s); GameView lowers it for hiders during the hunt. */
+  moveCap = Infinity;
   /** Hunter the spectator camera is riding along with, if any. */
   private followId: string | null = null;
   private hideouts = new Map<string, PlayerSnap>();
@@ -149,6 +151,10 @@ export class GameWorld {
   private muzzleWorld = new THREE.Vector3();
   private tracerEnd = new THREE.Vector3();
   private tracers: { line: THREE.Line; until: number }[] = [];
+  /** Hunter-only trail of moving hiders: pooled flat ovals, newest last. */
+  private footprints: { mesh: THREE.Mesh; at: number }[] = [];
+  private lastFootprintAt = new Map<string, number>();
+  private footprintGeo = new THREE.CircleGeometry(0.13, 12).scale(0.75, 1.25, 1);
   private killFx: {
     group: THREE.Group;
     start: number;
@@ -1087,6 +1093,7 @@ export class GameWorld {
       if (pose === "crouch" || pose === "sit") speed *= 0.72;
       if (ghost) speed *= 1.15;
       speed *= BODY_SCALE[this.bodySize].speed;
+      speed = Math.min(speed, this.moveCap);
       const dx = this.wish.x * speed * dt;
       const dz = this.wish.z * speed * dt;
       const moved = moveWithSlide(this.localX, this.localZ, dx, dz, r, boxes, bounds, feet, head);
@@ -1276,6 +1283,9 @@ export class GameWorld {
     const dt = opts.dt ?? 0.016;
     const now = opts.now ?? Date.now();
     const reviewing = room.phase === "reveal";
+    // Only a live hunter reads footprints; everyone else (hiders, ghosts) sees a clean floor.
+    const trailView = room.phase === "hunt" && isHunter(room, myId) && !isGhost(room, myId);
+    if (!trailView && this.footprints.length) this.clearFootprints();
     if (room.phase === "prepare" || room.phase === "lobby") this.hideouts.clear();
     for (const live of snaps) {
       if (!live.id.startsWith("copy:") && (room.phase === "hide" || room.phase === "hunt") && hiderAlive(room, live.id)) {
@@ -1370,6 +1380,9 @@ export class GameWorld {
       const moving =
         (p.id === myId && !!opts.localMoving) ||
         Math.hypot(rig.group.position.x - prevX, rig.group.position.z - prevZ) > 0.012;
+      if (trailView && p.moving && moving && p.id !== myId && !ghost && hiderAlive(room, p.id)) {
+        this.dropFootprint(p.id, rig.group.position, rig.group.rotation.y);
+      }
       if (p.shootSeq > rig.shootSeq) {
         rig.shootSeq = p.shootSeq;
         if (p.id !== myId) this.playShot(p.id, false);
@@ -1720,8 +1733,43 @@ export class GameWorld {
     }
   }
 
+  private dropFootprint(id: string, at: THREE.Vector3, yaw: number) {
+    const t = performance.now();
+    if (t - (this.lastFootprintAt.get(id) ?? 0) < FOOTPRINT_EVERY_MS) return;
+    this.lastFootprintAt.set(id, t);
+    const old = this.footprints.length >= 40 ? this.footprints.shift() : undefined;
+    const mesh = old?.mesh ?? new THREE.Mesh(
+      this.footprintGeo,
+      new THREE.MeshBasicMaterial({ color: "#1a1410", transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }),
+    );
+    if (!old) this.scene.add(mesh);
+    mesh.rotation.set(-Math.PI / 2, 0, yaw);
+    mesh.position.set(at.x, at.y + 0.015, at.z);
+    mesh.visible = true;
+    this.footprints.push({ mesh, at: t });
+  }
+
+  private tickFootprints() {
+    const t = performance.now();
+    for (const fp of this.footprints) {
+      const left = 1 - (t - fp.at) / FOOTPRINT_FADE_MS;
+      (fp.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, left) * 0.55;
+      fp.mesh.visible = left > 0;
+    }
+  }
+
+  private clearFootprints() {
+    for (const fp of this.footprints) {
+      this.scene.remove(fp.mesh);
+      (fp.mesh.material as THREE.Material).dispose();
+    }
+    this.footprints = [];
+    this.lastFootprintAt.clear();
+  }
+
   render() {
     this.tickTracers();
+    this.tickFootprints();
     this.tickKillFx();
     this.updateRoamingLights();
     this.shadowFrame = (this.shadowFrame + 1) % SHADOW_REFRESH_EVERY;
@@ -1954,6 +2002,8 @@ export class GameWorld {
       disposeObject(fx.group);
     }
     this.killFx = [];
+    this.clearFootprints();
+    this.footprintGeo.dispose();
     this.camera.remove(this.fpGun);
     disposeObject(this.fpGun);
     disposeObject(this.mapGroup);

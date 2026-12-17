@@ -230,12 +230,29 @@ export type RoomState = {
   ammoEnabled: boolean;
   ammoCount: number;
   ammo: Record<string, number>;
+  /** Seconds a hunter is frozen after missing a still target (0 = off). */
+  missPenaltySec: number;
+  /** Room-clock time each hunter's miss freeze ends. */
+  stuns: Record<string, number>;
+  /** Per-player round highlights for the result screen. */
+  stats: Record<string, RoundStats>;
   lastTag?: { id: string; by: string; name: string; byName: string; at: number };
   feed: { id: string; by: string; name: string; byName: string; at: number }[];
   taunts: { x: number; y: number; at: number; id: string }[];
   doors: Record<string, boolean>;
   chat: ChatMessage[];
   winner?: "hunters" | "hiders";
+};
+
+export type RoundStats = {
+  /** Hunter: misses on still targets. */
+  misfires?: number;
+  /** Hider: times a hunter passed within reach without catching them. */
+  nearMiss?: number;
+  /** Hider: closest distance (m) a hunter came while they held still. */
+  closest?: number;
+  /** Hider: points from close-range taunts they survived. */
+  tauntBonus?: number;
 };
 
 export type PlayerSnap = {
