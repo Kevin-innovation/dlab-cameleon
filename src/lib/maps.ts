@@ -515,6 +515,9 @@ const laundry: GameMap = {
     ...[7, 12].map((z) => ({ ...B(21.2, z, 10.6, 0.22, "#6b7375", { y: 2.8, h: 0.12, collide: false }), role: "trim" as const })),
     ...[1, 5, 14, 19, 24, 28].map((x, i) => B(x, 24, 2.6, 1.4, "#528e99", {
       h: i % 2 ? 1.8 : 0.9, collide: true, pattern: "stripes", colors: ["#528e99", "#cce6dc"] })),
+    // Offset the towel racks so the service aisle has two exits without a clear shot along its length.
+    ...[6.2, 13.4].map((x) => B(x, 22.2, 0.8, 1.65, "#355167", {
+      h: 1.95, collide: true, pattern: "stripes", colors: ["#355167", "#a0c6c4"] })),
     ...[7, 13, 21].map((x) => B(x, 19.6, 2, 1.2, "#355167", { h: 2.1, collide: true, pattern: "check" })),
     B(1, 12, 1.6, 5, "#e8a862", { h: 1.1, collide: true, pattern: "wood" }),
     B(15, 14, 4, 1.6, "#e8a862", { h: 1.1, collide: true, pattern: "wood" }),

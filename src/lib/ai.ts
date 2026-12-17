@@ -345,19 +345,27 @@ function applyBotPaint(p: SessionPlayer, br: Brain, now: number) {
 
 export function resetSoloBots(session: Session, map: GameMap, room: RoomState) {
   brains.clear();
+  spawnedForRound = -1;
+  const reserved: Point[] = [];
+  const starts = map.hunterSpawns.slice(0, room.hunterIds.length);
+  const available = (spot: HideSpot) =>
+    !reserved.some((p) => Math.hypot(p.x - spot.x, p.z - spot.z) < 1) &&
+    !starts.some((p) => Math.hypot(p.x - spot.x, p.z - spot.z) <= TAG_RANGE && clearSight(map, p.x, p.z, spot.x, spot.z, []));
   const players = session.players();
   for (const p of players) {
     if (p.id === session.myId()) continue;
     const i = Number(String(p.id).replace("bot-", "")) || 0;
     const role = roleOf(room, p.id);
     const candidates = [hideSpot(map, i, room.round), hideSpot(map, i + 13, room.round), hideSpot(map, i + 29, room.round)];
-    const finalSpot = candidates.reduce<HideSpot | undefined>(
-      (best, spot) => (!best || spot.quality > best.quality ? spot : best),
-      undefined,
-    );
-    const searchSpots = finalSpot
-      ? [...candidates.filter((spot) => spot !== finalSpot), finalSpot]
-      : candidates;
+    if (role === "hider") {
+      for (let k = 1; k <= 5 && !candidates.some(available); k++) {
+        candidates.push(hideSpot(map, i + 32 * k, room.round));
+      }
+    }
+    const choices = role === "hider" ? candidates.filter(available) : candidates;
+    const finalSpot = (choices.length ? choices : candidates).reduce((best, spot) => spot.quality > best.quality ? spot : best);
+    if (role === "hider") reserved.push(finalSpot);
+    const searchSpots = [...candidates.filter((spot) => spot !== finalSpot).slice(0, 2), finalSpot];
     // Bots join the roulette ring first; tickSoloBots moves them to role spawns when hiding starts.
     const ring = gatherPositions(map, room.participantIds).get(p.id);
     const sp = ring ?? roleSpawn(map, room, p.id);
@@ -369,6 +377,7 @@ export function resetSoloBots(session: Session, map: GameMap, room: RoomState) {
     p.set("fill", WHITE);
     p.set("blobs", []);
     p.set("camoScore", 0);
+    p.set("moving", false);
     p.set("ready", true);
     p.set("alive", true);
     p.set("role", role);
@@ -376,12 +385,12 @@ export function resetSoloBots(session: Session, map: GameMap, room: RoomState) {
     p.set("twin", null);
     p.set("shootSeq", 0);
     brains.set(p.id, {
-      tx: finalSpot?.x ?? sp.x,
-      tz: finalSpot?.z ?? sp.z,
-      pose: finalSpot?.pose ?? "stand",
-      fill: finalSpot?.fill ?? WHITE,
-      blobs: finalSpot ? blobsFor(finalSpot.fill, finalSpot.palette, i) : [],
-      camoScore: finalSpot?.quality ?? 0,
+      tx: finalSpot.x,
+      tz: finalSpot.z,
+      pose: finalSpot.pose,
+      fill: finalSpot.fill,
+      blobs: blobsFor(finalSpot.fill, finalSpot.palette, i),
+      camoScore: finalSpot.quality,
       settled: false,
       shootAt: 0,
       patrol: i,
@@ -458,6 +467,7 @@ export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt
     }
     const hunter = isHunter(room, p.id);
     if (room.phase === "hide" && hunter) continue;
+    if (!hunter && !hiderAlive(room, p.id)) continue;
     if (room.phase === "hunt" && isSearchRace(room) && !br.huntStartedAt) {
       br.huntStartedAt = now;
       const start = map.spawns[(room.participantIds.indexOf(p.id) + 1) % room.participantIds.length];
@@ -491,16 +501,18 @@ export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt
       }
       let best: (typeof hiders)[number] | undefined;
       let bestScore = -1;
+      let reactionMs = 450;
       for (const h of hiders) {
         if (!clearSight(map, x, z, h.x, h.z, doorCols)) continue;
         const dist = Math.hypot(h.x - x, h.z - z);
         const facing = (-Math.sin(yaw) * (h.x - x) - Math.cos(yaw) * (h.z - z)) / Math.max(0.01, dist);
         if (dist > 1.2 && facing < 0.45) continue;
-        const see = hunterVisibility(h.camoScore, dist, h.pose, false, lightLevelAt(map, h.x, h.z));
+        const see = hunterVisibility(h.camoScore, dist, h.pose, h.moving, lightLevelAt(map, h.x, h.z));
         const score = see * (18 - Math.min(18, dist)) + (dist < 2.4 ? 2.5 : 0);
         if (score > bestScore) {
           bestScore = score;
           best = h;
+          reactionMs = 450 + (1 - see) * 1500;
         }
       }
       if (best && bestScore > 2.2) {
@@ -561,7 +573,7 @@ export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt
 
       if (br.trackingId !== best?.id) {
         br.trackingId = best?.id;
-        br.shootAt = Math.max(br.shootAt, now + 450);
+        br.shootAt = Math.max(br.shootAt, now + reactionMs);
       }
       if (best && now > br.shootAt) {
         const dist = Math.hypot(best.x - x, best.z - z);
@@ -594,25 +606,16 @@ export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt
           br.route = [];
           br.routeKey = "";
         }
-        const threats = snaps
-          .filter((s) => s.hunter && s.alive && s.id !== p.id)
-          .map((hunterSnap) => ({
-            hunter: hunterSnap,
-            distance: Math.hypot(hunterSnap.x - x, hunterSnap.z - z),
-            visible: clearSight(map, hunterSnap.x, hunterSnap.z, x, z, doorCols),
-          }))
-          .sort((left, right) => left.distance - right.distance);
-        const threat = threats[0];
-        const exposed =
-          threat &&
-          (threat.distance < 3.6 ||
-            (threat.visible && hunterVisibility(Number(p.get("camoScore") ?? 0), threat.distance, br.pose) > 0.58 && threat.distance < 7));
-        if (br.settled && exposed && now >= br.nextDecisionAt && now - br.huntStartedAt > 4500) {
+        const threat = snaps
+          .filter((s) => s.hunter && s.id !== p.id && clearSight(map, s.x, s.z, x, z, doorCols))
+          .map((hunter) => ({ hunter, distance: Math.hypot(hunter.x - x, hunter.z - z) }))
+          .sort((a, b) => a.distance - b.distance)[0];
+        if (br.settled && threat && threat.distance < 3.6 && now >= br.nextDecisionAt && now - br.huntStartedAt > 4500) {
           const choices = br.searchSpots
             .map((spot, index) => {
               if (index === br.searchSpotIndex) return null;
-              const distanceFromHunter = threat ? Math.hypot(spot.x - threat.hunter.x, spot.z - threat.hunter.z) : 0;
-              const hiddenFromHunter = threat ? !clearSight(map, threat.hunter.x, threat.hunter.z, spot.x, spot.z, doorCols) : true;
+              const distanceFromHunter = Math.hypot(spot.x - threat.hunter.x, spot.z - threat.hunter.z);
+              const hiddenFromHunter = !clearSight(map, threat.hunter.x, threat.hunter.z, spot.x, spot.z, doorCols);
               return {
                 spot,
                 index,
@@ -627,6 +630,9 @@ export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt
             br.tx = escape.spot.x;
             br.tz = escape.spot.z;
             br.pose = escape.spot.pose;
+            br.fill = escape.spot.fill;
+            br.camoScore = escape.spot.quality;
+            br.blobs = blobsFor(br.fill, escape.spot.palette, br.patrol);
             br.settled = false;
             br.behavior = "fleeing";
             br.paintStartedAt = 0;
@@ -658,7 +664,7 @@ export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt
         { x: br.tx, z: br.tz },
         dt,
         br.behavior === "fleeing" ? 6.4 : 5.8,
-        poseRadius(br.pose),
+        poseRadius("stand"),
         navFor(poseRadius("stand")),
         now,
       );
@@ -716,6 +722,7 @@ export function tickSoloBots(session: Session, map: GameMap, room: RoomState, dt
           p.set("camoScore", 0);
           continue;
         }
+        p.set("moving", false);
         p.set("x", br.tx);
         p.set("z", br.tz);
         const painted = applyBotPaint(p, br, now);
