@@ -1,5 +1,5 @@
-import { TAG_RANGE, WHITE } from "./config";
-import type { PaintBlob, Pose } from "./types";
+import { MAX_BLOBS, WHITE } from "./config";
+import { BODY_PARTS, type BodyPart, type PaintBlob, type Pose } from "./types";
 
 export type CamouflageMeter = {
   score: number | null;
@@ -25,25 +25,111 @@ export function colorMatch(a: string, b: string) {
   return Math.max(0, Math.min(100, Math.round((1 - distance / maxDistance) * 100)));
 }
 
-/** Painted UV area of one stroke segment: a capsule of radius r along its length. */
-function blobArea(blob: PaintBlob) {
-  const length = Math.hypot((blob.tx ?? blob.x) - blob.x, (blob.ty ?? blob.y) - blob.y);
-  return Math.min(0.12, (Math.PI * blob.r * blob.r + 2 * blob.r * length) * 1.6);
+/**
+ * Physical extent each part's UV square maps onto (metres): u wraps the circumference,
+ * v runs along the height. A blob radius is expressed in torso-u units, so the same
+ * brush paints the same real-world size on a thin leg as on the torso.
+ */
+const PART_UV_EXTENT: Record<BodyPart, { u: number; v: number }> = {
+  torso: { u: 2 * Math.PI * 0.22, v: 0.55 + 0.44 },
+  head: { u: 2 * Math.PI * 0.2, v: Math.PI * 0.2 },
+  legL: { u: 2 * Math.PI * 0.09, v: 0.42 + 0.18 },
+  legR: { u: 2 * Math.PI * 0.09, v: 0.42 + 0.18 },
+  armL: { u: 2 * Math.PI * 0.07, v: 0.38 + 0.14 },
+  armR: { u: 2 * Math.PI * 0.07, v: 0.38 + 0.14 },
+};
+
+/** Radius scale (u, v) that turns a torso-u radius into this part's UV space. */
+export function brushScale(part: BodyPart) {
+  const torso = PART_UV_EXTENT.torso;
+  const extent = PART_UV_EXTENT[part] ?? torso;
+  return { su: torso.u / extent.u, sv: torso.u / extent.v };
 }
 
-export function paintCoverage(fill: string, blobs: PaintBlob[]) {
-  const base = fill.toLowerCase() !== WHITE.toLowerCase() ? 0.86 : 0.035;
-  const parts = new Set(blobs.map((blob) => blob.part));
-  const strokeArea = blobs.reduce((sum, blob) => sum + blobArea(blob), 0);
-  return Math.max(0, Math.min(100, Math.round((base + parts.size * 0.018 + strokeArea * 0.18) * 100)));
+export const PAINT_GRID = 32;
+
+// Each run stores its start, length and RGB. Bound both the input and decoded work.
+export function readUndercoat(data: string | undefined, draw: (start: number, length: number, color: string) => void) {
+  if (!data || typeof data !== "string" || data.length > PAINT_GRID ** 2 * 8 || !/^[A-Za-z0-9+/]+$/.test(data) || data.length % 8) return;
+  const bytes = atob(data);
+  let end = 0;
+  for (let i = 0; i < bytes.length; i += 6) {
+    const start = bytes.charCodeAt(i) * 256 + bytes.charCodeAt(i + 1);
+    const length = bytes.charCodeAt(i + 2);
+    if (start < end || start + length > PAINT_GRID ** 2 || start % PAINT_GRID + length > PAINT_GRID) return;
+    end = start + length;
+    const color = bytes.charCodeAt(i + 3) * 65536 + bytes.charCodeAt(i + 4) * 256 + bytes.charCodeAt(i + 5);
+    draw(start, length, "#" + color.toString(16).padStart(6, "0"));
+  }
 }
 
-function paintedColorMatch(fill: string, blobs: PaintBlob[], targetColor: string) {
-  const baseWeight = fill.toLowerCase() !== WHITE.toLowerCase() ? 0.86 : 0.04;
-  const strokeWeight = blobs.reduce((sum, blob) => sum + blobArea(blob), 0);
-  if (strokeWeight <= 0) return colorMatch(fill, targetColor);
-  const strokeMatch = blobs.reduce((sum, blob) => sum + colorMatch(blob.c, targetColor) * blobArea(blob), 0) / strokeWeight;
-  return Math.round((colorMatch(fill, targetColor) * baseWeight + strokeMatch * strokeWeight) / (baseWeight + strokeWeight));
+// Sample the last visible colour on each part, wrapping the same seam as stampBlob.
+function paintLayer(blobs: PaintBlob[], part: BodyPart) {
+  const size = PAINT_GRID;
+  const cells = Array<string>(size * size).fill("");
+  readUndercoat(blobs[0]?.undercoat?.[part], (start, length, color) => cells.fill(color, start, start + length));
+  const { su, sv } = brushScale(part);
+  for (const b of blobs) {
+    if ((b.part ?? "torso") !== part) continue;
+    const tx = b.tx ?? b.x, ty = b.ty ?? b.y;
+    const dx = (tx - b.x) / su, dy = (ty - b.y) / sv;
+    const len2 = dx * dx + dy * dy;
+    const left = Math.max(-size, Math.floor((Math.min(b.x, tx) - b.r * su) * size));
+    const right = Math.min(size * 2, Math.ceil((Math.max(b.x, tx) + b.r * su) * size));
+    const top = Math.max(0, Math.floor((Math.min(b.y, ty) - b.r * sv) * size));
+    const bottom = Math.min(size, Math.ceil((Math.max(b.y, ty) + b.r * sv) * size));
+    for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
+      const u = ((x + 0.5) / size - b.x) / su;
+      const v = ((y + 0.5) / size - b.y) / sv;
+      const t = len2 ? Math.max(0, Math.min(1, (u * dx + v * dy) / len2)) : 0;
+      if ((u - dx * t) ** 2 + (v - dy * t) ** 2 <= b.r ** 2) {
+        cells[y * size + (x + size) % size] = b.c;
+      }
+    }
+  }
+  return cells;
+}
+
+export function compactPaint(blobs: PaintBlob[]) {
+  if (blobs.length <= MAX_BLOBS) return blobs;
+  const keep = blobs.slice(-Math.floor(MAX_BLOBS / 2));
+  const old = blobs.slice(0, blobs.length - keep.length);
+  const undercoat: Partial<Record<BodyPart, string>> = {};
+  for (const part of BODY_PARTS) {
+    const cells = paintLayer(old, part);
+    let bytes = "";
+    for (let i = 0; i < cells.length; i++) {
+      if (!cells[i]) continue;
+      const color = parseInt(cells[i].slice(1), 16);
+      let length = 1;
+      while ((i + length) % PAINT_GRID && cells[i + length] === cells[i]) length++;
+      bytes += String.fromCharCode(i >> 8, i & 255, length, color >> 16, (color >> 8) & 255, color & 255);
+      i += length - 1;
+    }
+    if (bytes) undercoat[part] = btoa(bytes);
+  }
+  keep[0] = { ...keep[0], undercoat };
+  return keep;
+}
+
+function paintStats(fill: string, blobs: PaintBlob[], target: string) {
+  const baseMatch = colorMatch(fill, target);
+  const painted = fill.toLowerCase() !== WHITE;
+  if (!blobs.length) return { coverage: painted ? 100 : 0, match: baseMatch };
+  const matches = new Map([["", baseMatch]]);
+  let area = 0, covered = 0, matched = 0;
+  for (const part of BODY_PARTS) {
+    const { su, sv } = brushScale(part);
+    const weight = 1 / (su * sv);
+    const cells = paintLayer(blobs, part);
+    area += cells.length * weight;
+    for (const color of cells) {
+      if (painted || color) covered += weight;
+      if (!matches.has(color)) matches.set(color, colorMatch(color, target));
+      matched += matches.get(color)! * weight;
+    }
+  }
+  return { coverage: Math.round(100 * covered / area), match: Math.round(matched / area) };
 }
 
 /** 0..1 how well the body's surface finish matches the sampled surface (undefined target = neutral). */
@@ -59,22 +145,21 @@ export function camouflageMeter(
   roughness?: number,
   targetRoughness?: number,
 ): CamouflageMeter {
+  const { coverage, match } = paintStats(fill, blobs, targetColor);
   if (!targetColor) {
     return {
       score: null,
       colorMatch: 0,
-      coverage: paintCoverage(fill, blobs),
+      coverage,
       label: "색을 먼저 찍어 보세요",
       detail: "스포이드로 숨을 표면을 클릭하면 위장도를 계산합니다.",
     };
   }
-  const match = paintedColorMatch(fill, blobs, targetColor);
-  const coverage = paintCoverage(fill, blobs);
   // Colour and coverage carry the score; a wrong finish (matte body on a glossy wall) costs up to 15%.
   const finish = materialMatch(roughness, targetRoughness);
   const score = Math.round(match * (0.25 + (coverage / 100) * 0.75) * (0.85 + 0.15 * finish));
   if (score >= 86) {
-    return { score, colorMatch: match, coverage, label: "완벽한 위장", detail: "색과 칠한 범위가 모두 잘 맞습니다." };
+    return { score, colorMatch: match, coverage, label: "표본과 매우 비슷함", detail: "색과 칠한 범위가 모두 잘 맞습니다." };
   }
   if (score >= 68) {
     return { score, colorMatch: match, coverage, label: "좋은 위장", detail: "자세를 표면 형태에 맞추면 더 자연스럽습니다." };
@@ -117,9 +202,4 @@ export function hunterVisibility(
 export function lightLevelAt(map: { rooms?: { x: number; z: number; w: number; d: number; light?: number }[] }, x: number, z: number) {
   const room = map.rooms?.find((r) => x >= r.x && x <= r.x + r.w && z >= r.z && z <= r.z + r.d);
   return room?.light ?? 0.6;
-}
-
-export function tagRangeForCamouflage(score: number | undefined) {
-  const concealment = Math.max(0, Math.min(1, (score ?? 0) / 100));
-  return TAG_RANGE * (1 - concealment * 0.32);
 }

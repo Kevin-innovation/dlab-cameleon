@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { followGoal, hideSpot } from "@/lib/ai";
+import { followGoal, hideSpot, resetSoloBots, tickSoloBots } from "@/lib/ai";
+import { emptyRoom } from "@/lib/round";
+import { createPractice } from "@/lib/session/practice";
+import { snapsFrom } from "@/lib/session/types";
 import { poseRadius } from "@/lib/engine/collision";
 import { MAPS, mapColliders } from "@/lib/maps";
 import { navGridFor } from "@/lib/nav";
@@ -36,5 +39,27 @@ describe("bot walking", () => {
         }
       }
     });
+  }
+});
+
+it("finishes painting and stops moving before the laundry hunt", () => {
+  const map = MAPS.find((m) => m.id === "laundry")!;
+  const session = createPractice("술래");
+  const participantIds = session.players().map((p) => p.id);
+  const room = { ...emptyRoom(), mapId: map.id, phase: "hide" as const, round: 1,
+    participantIds, hunterIds: [session.myId()], phaseEndsAt: 61000 };
+  session.setRoom(room);
+  resetSoloBots(session, map, room);
+  session.onDoor((id) => {
+    const current = session.getRoom();
+    session.setRoom({ ...current, doors: { ...current.doors, [id]: !current.doors[id] } });
+  });
+  for (let i = 0; i < 900; i++) tickSoloBots(session, map, session.getRoom(), 1 / 15, 1000 + i * 1000 / 15);
+  const bots = snapsFrom(session).filter((p) => p.id !== session.myId());
+  expect(bots).toHaveLength(7);
+  for (const bot of bots) {
+    expect(bot.moving).toBe(false);
+    expect(bot.blobs.length, bot.id).toBeGreaterThan(0);
+    expect(bots.some((other) => other !== bot && Math.hypot(bot.x - other.x, bot.z - other.z) < 0.75)).toBe(false);
   }
 });

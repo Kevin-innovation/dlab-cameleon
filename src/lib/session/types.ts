@@ -53,6 +53,7 @@ function readSnap(p: SessionPlayer): PlayerSnap {
     pose: (p.get("pose") as Pose) || "stand",
     fill: String(p.get("fill") ?? WHITE),
     blobs: (p.get("blobs") as PaintBlob[]) || [],
+    twin: p.get("twin") as PlayerSnap["twin"],
     camoScore: Number(p.get("camoScore") ?? 0),
     presenceAt: Number(p.get("presenceAt") ?? 0),
     role: (p.get("role") as Role) || "spectator",
@@ -73,7 +74,7 @@ export function hudSignature(snaps: PlayerSnap[]): string {
   return snaps
     .map(
       (p) =>
-        `${p.id}|${p.name}|${p.ready ? 1 : 0}|${p.pose}|${p.fill}|${p.camoScore ?? 0}|${p.presenceAt ?? 0}|${p.blobs.length}|${p.bodySize ?? "normal"}`,
+        `${JSON.stringify(p.blobs.at(-1))}|${p.twin?.round ?? ""}|${p.id}|${p.name}|${p.ready ? 1 : 0}|${p.pose}|${p.fill}|${p.camoScore ?? 0}|${p.presenceAt ?? 0}|${p.blobs.length}|${p.bodySize ?? "normal"}`,
     )
     .join(";");
 }

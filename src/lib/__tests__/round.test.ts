@@ -9,6 +9,7 @@ import {
   TAG_RANGE,
 } from "../config";
 import {
+  activeClue,
   beginRound,
   canStartRound,
   canToggleDoor,
@@ -322,9 +323,11 @@ describe("processFire", () => {
     expect(blocked.tagged).toBeUndefined();
   });
 
-  it("shrinks tag range with camouflage", () => {
-    const edge = TAG_RANGE * (1 - 0.32) + 0.1;
+  it("uses the same 3D range for every paint score", () => {
+    const edge = TAG_RANGE;
     const camo = [snap("h1"), snap("t1", { x: edge, z: 0, camoScore: 100 })];
+    expect(processFire(huntRoom(), camo, "h1", "t1", NOW).tagged?.id).toBe("t1");
+    camo[1].y = 1;
     expect(processFire(huntRoom(), camo, "h1", "t1", NOW).tagged).toBeUndefined();
     const plain = [snap("h1"), snap("t1", { x: edge, z: 0, camoScore: 0 })];
     expect(processFire(huntRoom(), plain, "h1", "t1", NOW).tagged?.id).toBe("t1");
@@ -392,6 +395,29 @@ describe("processFire", () => {
     expect(next.ammo.t1).toBe(4);
     expect(isHunter(next, "t1")).toBe(true);
   });
+});
+
+it("resolves copies once, excludes self hits and rotates expired paint clues", () => {
+  const players = [snap("h1"), snap("t1", { x: 12, twin: { ...snap("t1", { x: 3 }), round: 1 } })];
+  const base = huntRoom({ mode: "twin", participantIds: ["h1", "t1"] });
+  expect(processFire(base, players, "h1", "copy:t1", NOW).room.caughtIds).toEqual(["t1"]);
+  for (const mode of ["race", "clue"] as const) {
+    const hiding = { ...base, phase: "hide" as const, phaseEndsAt: NOW, mode, hunterIds: [] };
+    const hunt = tickRoom(hiding, players, NOW);
+    expect(hunt.phase).toBe("hunt");
+    const searchers = [snap("h1", { x: 11 }), snap("t1", { x: 3 })];
+    expect(processFire(hunt, searchers, "h1", "copy:h1", NOW).tagged).toBeUndefined();
+    if (mode === "clue") {
+      expect(processFire(hunt, searchers, "h1", "copy:t1", NOW).tagged).toBeUndefined();
+      const rotated = tickRoom(hunt, searchers, hunt.clueEndsAt!);
+      expect(activeClue(rotated)).toBe("t1");
+      expect(tickRoom(rotated, searchers, hunt.phaseEndsAt).scores.h1).toBe(SCORE_SURVIVE);
+    }
+    const hit = processFire(hunt, searchers, "t1", "copy:h1", NOW).room;
+    expect(hit.scores.t1).toBe(SCORE_TAG + 40);
+    expect(processFire(hit, searchers, "t1", "copy:h1", NOW).tagged).toBeUndefined();
+    expect(processFire(hit, searchers, "h1", "copy:t1", NOW).room.phase).toBe("reveal");
+  }
 });
 
 describe("finishRound", () => {

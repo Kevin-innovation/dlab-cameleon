@@ -41,6 +41,8 @@ function auditMap(map: GameMap) {
   const issues: string[] = [];
   for (const p of props) {
     for (const w of walls) {
+      // A tabletop can rest on legs with overlapping footprints but disjoint heights.
+      if (p.box.y + p.box.h / 2 <= w.box.y - w.box.h / 2 + 0.001) continue;
       const o = overlap(p, w);
       if (o > 0) issues.push(`ERROR  ${label(p.box)} sinks ${o.toFixed(2)}m into a wall`);
     }

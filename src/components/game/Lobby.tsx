@@ -2,9 +2,10 @@
 
 import { memo, useState } from "react";
 import { SCORE_HUNT_WIN, SCORE_SURVIVE, SCORE_TAG } from "@/lib/config";
+import { hunterCountFor, isSearchRace } from "@/lib/round";
 import { MAPS } from "@/lib/maps";
 import type { Session } from "@/lib/session";
-import { BODY_SCALE, type BodySize, type PlayerSnap, type RoomState } from "@/lib/types";
+import { MODE_NAMES, BODY_SCALE, type BodySize, type PlayerSnap, type RoomState } from "@/lib/types";
 
 const BODY_SIZES: { id: BodySize; label: string; hint: string }[] = [
   { id: "petit", label: "쁘띠", hint: "절반 크기 · 느림 · 점수 60%" },
@@ -197,6 +198,8 @@ export const Lobby = memo(function Lobby({
             </button>
           ))}
         </div>
+        {room.mode === "twin" && <p className="mt-2 text-xs text-lime">위장 중 Q로 분신 한 개를 놓습니다. 분신을 맞히면 본체도 탈락합니다.</p>}
+        {isSearchRace(room) && <p className="mt-2 text-xs text-lime">모두 숨은 뒤 각자 술래가 됩니다. {room.mode === "clue" ? "표본과 같은 몸을 차례로 찾으세요." : "다른 사람의 위장 모습을 먼저 찾으세요."} 개인 점수전 · 무제한 탄약</p>}
         <div className="mt-2 grid grid-cols-2 gap-1.5 text-sm">
           <label className={FIELD_ROW}>
             <span className={FIELD_LABEL} title="기본: 발견되면 관전 · 감염: 발견되면 술래 합류">모드</span>
@@ -208,11 +211,12 @@ export const Lobby = memo(function Lobby({
               value={room.mode}
               onChange={(e) => session.patchRoom({ mode: e.target.value as RoomState["mode"] })}
             >
-              <option value="normal" className="bg-[#121c17] text-paper">기본</option>
-              <option value="infection" className="bg-[#121c17] text-paper">감염</option>
+              {Object.entries(MODE_NAMES).map(([mode, label]) => (
+                <option key={mode} value={mode} className="bg-[#121c17] text-paper">{label}</option>
+              ))}
             </select>
           </label>
-          {session.kind === "practice" && (
+          {session.kind === "practice" && !isSearchRace(room) && (
             <label className={FIELD_ROW}>
               <span className={FIELD_LABEL} title="AI: 봇이 술래 · 나: 내가 술래 · 랜덤">술래</span>
               <select
@@ -234,15 +238,24 @@ export const Lobby = memo(function Lobby({
               </select>
             </label>
           )}
-          <NumberField
-            label="술래 수"
+          {session.kind === "practice" && (
+            <label className={FIELD_ROW}>
+              <span className={FIELD_LABEL}>연습 인원</span>
+              <select name="practiceSize" className={FIELD_SELECT} value={room.maxPlayers}
+                onChange={(e) => session.setRoom({ ...session.getRoom(), maxPlayers: Number(e.target.value) })}>
+                {[2, 4, 8].map((n) => <option key={n} value={n} className="bg-[#121c17]">{n}명</option>)}
+              </select>
+            </label>
+          )}
+          {!isSearchRace(room) && <NumberField
+            label={`술래(현재 ${hunterCountFor(people.length, room.hunterCount)})`}
             name="hunterCount"
             min={1}
             max={3}
             disabled={!host}
             value={room.hunterCount}
             onChange={(hunterCount) => session.patchRoom({ hunterCount })}
-          />
+          />}
           <NumberField
             label="역할 확인(초)"
             name="prepareTime"
@@ -319,8 +332,8 @@ export const Lobby = memo(function Lobby({
                 type="checkbox"
                 name="ammoEnabled"
                 className="mr-2 accent-lime"
-                disabled={!host}
-                checked={Boolean(room.ammoEnabled)}
+                disabled={!host || isSearchRace(room)}
+                checked={!isSearchRace(room) && Boolean(room.ammoEnabled)}
                 onChange={(e) => session.patchRoom({ ammoEnabled: e.target.checked })}
               />
               탄약 제한
@@ -334,7 +347,7 @@ export const Lobby = memo(function Lobby({
                 inputMode="numeric"
                 min={1}
                 max={99}
-                disabled={!host || !room.ammoEnabled}
+                disabled={!host || isSearchRace(room) || !room.ammoEnabled}
                 className={FIELD_INPUT}
                 value={room.ammoCount || 5}
                 onChange={(e) => session.patchRoom({ ammoCount: Math.max(1, Math.min(99, Number(e.target.value) || 5)) })}

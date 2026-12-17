@@ -54,7 +54,7 @@ export function createPractice(nickname: string): Session {
     patchRoom: (roomPatch) => {
       room = patchRoom(room, roomPatch);
     },
-    players: () => everyone,
+    players: () => everyone.slice(0, room.maxPlayers),
     me: () => me,
     callShot: (targetId, hunterId, shotSeq) => {
       const now = Date.now();

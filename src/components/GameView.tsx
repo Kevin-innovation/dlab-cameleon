@@ -9,7 +9,6 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
-  MAX_BLOBS,
   MISSED_FLUSH_MS,
   MISSED_SHOWN_MS,
   SHOT_COOLDOWN,
@@ -22,13 +21,16 @@ import {
 } from "@/lib/config";
 import { drawBodyPreview } from "@/lib/engine/character";
 import { GameWorld } from "@/lib/engine/world";
-import { camouflageMeter, tagRangeForCamouflage } from "@/lib/camouflage";
+import { camouflageMeter, compactPaint } from "@/lib/camouflage";
 import { pushRecentColor } from "@/lib/color";
 import { ColorWheel } from "./game/ColorWheel";
 import { getMap } from "@/lib/maps";
 import { joystickInput, MOBILE_PORTRAIT_QUERY, requestMobileLandscape } from "@/lib/mobile";
 import { GameInputState } from "@/lib/input";
 import {
+  activeClue,
+  isSearchRace,
+  withImprints,
   beginRound,
   canStartRound,
   claimHost,
@@ -40,6 +42,7 @@ import {
   remaining,
   reconcileRoomPlayers,
   roleOf,
+  roleSpawn,
   tickRoom,
   processFire,
 } from "@/lib/round";
@@ -47,7 +50,7 @@ import { gatherPositions } from "@/lib/gather";
 import { accrueMissed } from "@/lib/missed";
 import { hudSignature, snapsFrom, type Session } from "@/lib/session";
 import { debugBrains, resetSoloBots, tickSoloBots } from "@/lib/ai";
-import type { PaintBlob, PlayerSnap, Pose } from "@/lib/types";
+import type { PaintBlob, PlayerSnap, Pose, RoomState } from "@/lib/types";
 import { effectiveBodySize, POSES } from "@/lib/types";
 import { AccessibleModal } from "./AccessibleModal";
 import { Lobby } from "./game/Lobby";
@@ -129,8 +132,12 @@ export function GameView({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const previewRef = useRef<HTMLCanvasElement>(null);
   const worldRef = useRef<GameWorld | null>(null);
+  const publishPending = useRef<() => void>(() => {});
   const [hud, setHud] = useState(() => session.getRoom());
   const [people, setPeople] = useState<PlayerSnap[]>([]);
+  const roomTitle = session.kind === "practice" ? `나 + AI ${hud.maxPlayers - 1}명` : roomLabel;
+  const [reviewIndex, setReviewIndex] = useState<number | null>(null);
+  const reviewStep = useRef<(step: number) => void>(() => {});
   const [paintOpen, setPaintOpen] = useState(false);
   const [locked, setLocked] = useState(false);
   const [color, setColor] = useState("#6b8f71");
@@ -190,6 +197,7 @@ export function GameView({
   const socialVisible = socialOpen;
   const paintOpenRef = useRef(false);
   const lookScaleRef = useRef(1);
+  const twinRef = useRef<() => void>(() => {});
   const tauntRef = useRef<() => void>(() => {});
   const viewActiveRef = useRef(false);
   const watchingRef = useRef(false);
@@ -278,11 +286,29 @@ export function GameView({
     const onContextRestored = () => setGraphicsError("");
     canvas.addEventListener("webglcontextlost", onContextLost, { passive: false });
     canvas.addEventListener("webglcontextrestored", onContextRestored);
-    const spawn0 = startMap.spawns[0];
-    world.setLocal(spawn0.x, spawn0.z, 0);
-    session.me().set("x", spawn0.x, true);
-    session.me().set("z", spawn0.z, true);
+    const initialRoom = session.getRoom();
+    const returning = initialRoom.phase !== "lobby" && isParticipant(initialRoom, session.myId())
+      ? snapsFrom(session).find((player) => player.id === session.myId()) : undefined;
+    if (returning && [returning.x, returning.y, returning.z, returning.yaw].every(Number.isFinite)) {
+      world.setLocal(returning.x, returning.z, returning.yaw);
+      world.localY = returning.y;
+    } else {
+      const spawn = startMap.spawns[0];
+      world.setLocal(spawn.x, spawn.z, 0);
+      session.me().set("x", spawn.x, true);
+      session.me().set("z", spawn.z, true);
+    }
 
+    let audio: AudioContext | undefined;
+    const enableSound = () => {
+      if (!window.AudioContext) return;
+      audio ??= new AudioContext();
+      if (audio.state === "suspended") void audio.resume().catch(() => {});
+    };
+    window.addEventListener("pointerdown", enableSound);
+    window.addEventListener("keydown", enableSound);
+    const heard = new Map<string, number>();
+    const lastWhistle = new Map<string, number>();
     const keys = input.keyboardKeys;
     const mobilePortrait = window.matchMedia(MOBILE_PORTRAIT_QUERY);
     let last = performance.now();
@@ -305,6 +331,7 @@ export function GameView({
     let wasHunterRole = false;
     let wasClinging = false;
 
+    let sampleOrigin: { x: number; z: number } | undefined;
     const typing = (e: Event) => {
       const el = e.target as HTMLElement | null;
       const tag = el?.tagName;
@@ -354,7 +381,12 @@ export function GameView({
           e.preventDefault();
           setTabOpen(true);
         }
-        if (k === "f") setPaintOpen((v) => !v);
+        const phase = session.getRoom().phase;
+        if (phase === "reveal" || phase === "result") {
+          if (phase === "reveal" && (k === "arrowleft" || k === "arrowright")) reviewStep.current(k === "arrowleft" ? -1 : 1);
+          return;
+        }
+        if (k === "f" && (phase === "lobby" || ((phase === "hunt" || phase === "hide") && hiderAlive(session.getRoom(), session.myId())))) setPaintOpen((v) => !v);
         if (k === "escape") {
           e.preventDefault();
           exitPointerLockSafely();
@@ -365,14 +397,15 @@ export function GameView({
           return;
         }
         if (k === "h" || k === "?") setHelp((v) => !v);
-        if (k === "r") cyclePose(session, world, 1);
+        const posing = phase === "lobby" || ((phase === "hunt" || phase === "hide") && hiderAlive(session.getRoom(), session.myId()));
+        if (k === "r" && posing) cyclePose(session, world, 1);
         if (k === "5" && watchingRef.current && session.getRoom().phase === "hunt") {
           e.preventDefault();
           world.cycleFollow(session.getRoom().hunterIds);
           return;
         }
         const poseIndex = (POSE_KEYS as readonly string[]).indexOf(k);
-        if (poseIndex >= 0) {
+        if (posing && poseIndex >= 0) {
           const pose = POSES[poseIndex]?.id;
           if (pose) pickPose(pose);
         }
@@ -387,6 +420,7 @@ export function GameView({
           if (canStick) applyPosePick(session, world, "stick");
         }
         if (k === "t") tryTaunt();
+        if (k === "q" && !e.repeat && !world.clinging() && !watchingRef.current) twinRef.current();
         if (k === "e") {
           if (paintOpenRef.current) setTool("dropper");
           else if (!world.clinging()) toggleNearbyDoor();
@@ -398,13 +432,14 @@ export function GameView({
           if (surface) {
             pickColor(surface.color);
             colorRef.current = surface.color;
+            sampleOrigin = { x: world.localX, z: world.localZ };
             setTargetColor(surface.color);
             setTargetRoughness(surface.roughness);
             setTool("brush");
             toolRef.current = "brush";
           }
         }
-        if (k === "v") {
+        if (k === "v" && !(isSearchRace(session.getRoom()) && phase === "hide")) {
           const room = session.getRoom();
           const snap = snapsFrom(session).find((p) => p.id === session.myId());
           // Turning watch off is always allowed; turning it on needs a non-hunter in a watchable phase.
@@ -443,7 +478,10 @@ export function GameView({
     };
     window.addEventListener("blur", onBlur);
     const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") onBlur();
+      if (document.visibilityState === "hidden") {
+        onBlur();
+        publishPending.current();
+      }
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
 
@@ -512,7 +550,7 @@ export function GameView({
         dragging,
       );
       if (!next) return;
-      const clipped = next.slice(-MAX_BLOBS);
+      const clipped = compactPaint(next);
       const now = Date.now();
       session.me().set("blobs", clipped, !dragging || now - lastPaintSync > 90);
       if (now - lastPaintSync > 90) lastPaintSync = now;
@@ -529,11 +567,18 @@ export function GameView({
       lastTaunt = t;
       const seq = Number(session.me().get("tauntSeq") ?? 0) + 1;
       session.me().set("tauntSeq", seq, true);
-      session.me().set("tauntX", world.localX, true);
-      session.me().set("tauntY", world.localZ, true);
     }
 
     tauntRef.current = tryTaunt;
+    twinRef.current = () => {
+      const room = session.getRoom();
+      const me = session.me();
+      if (room.mode !== "twin" || room.phase !== "hide" || !hiderAlive(room, me.id)) return;
+      me.set("twin", me.get("twin") ? null : {
+        x: world.localX, y: world.localY, z: world.localZ, yaw: world.yaw,
+        round: room.round, pose: me.get("pose"), fill: me.get("fill"),
+      }, true);
+    };
 
     let lastMx = window.innerWidth / 2;
     let lastMy = window.innerHeight / 2;
@@ -545,6 +590,16 @@ export function GameView({
 
     const onContext = (e: Event) => e.preventDefault();
     stage?.addEventListener("contextmenu", onContext);
+
+    function fire(room: RoomState, id: string, x?: number, y?: number) {
+      const now = Date.now();
+      if (now - lastShot < SHOT_COOLDOWN || (!isSearchRace(room) && room.ammoEnabled && !(room.ammo[id] > 0))) return;
+      lastShot = now;
+      world.playShot(id, true);
+      const seq = Number(session.me().get("shootSeq") ?? 0) + 1;
+      session.me().set("shootSeq", seq, true);
+      session.callShot(world.aimPlayer(room, id, x, y), undefined, seq);
+    }
 
     const onPointerDown = (e: PointerEvent) => {
       if (mobilePortraitRef.current) {
@@ -573,7 +628,7 @@ export function GameView({
       }
       const room = session.getRoom();
       const me = snapsFrom(session).find((p) => p.id === session.myId());
-      if (!me) return;
+      if (!me || room.phase === "reveal" || room.phase === "result") return;
 
       if (paintOpenRef.current) {
         if (toolRef.current === "dropper") {
@@ -581,6 +636,7 @@ export function GameView({
           if (surface) {
             pickColor(surface.color);
             colorRef.current = surface.color;
+            sampleOrigin = { x: world.localX, z: world.localZ };
             setTargetColor(surface.color);
             setTargetRoughness(surface.roughness);
             setTool("brush");
@@ -610,27 +666,8 @@ export function GameView({
       tryLock();
 
       if (room.phase === "hunt" && isHunter(room, me.id)) {
-        const t = Date.now();
-        if (t - lastShot < SHOT_COOLDOWN) return;
-        const ammoLeft = room.ammoEnabled ? (room.ammo?.[me.id] ?? 0) : Infinity;
-        if (ammoLeft <= 0) return;
-        lastShot = t;
-        world.playShot(me.id, true);
-        const shootSeq = Number(session.me().get("shootSeq") ?? 0) + 1;
-        session.me().set("shootSeq", shootSeq, true);
-        const lockedNow = document.pointerLockElement === canvas;
-        const aim = lockedNow
-          ? world.aimPlayer(me.id)
-          : world.aimPlayer(me.id, e.clientX, e.clientY);
-        const target = aim ? snapsFrom(session).find((p) => p.id === aim.id) : undefined;
-        const hit =
-          aim &&
-          target &&
-          aim.dist <= tagRangeForCamouflage(target.camoScore) + 1.2 &&
-          hiderAlive(room, aim.id)
-            ? aim.id
-            : "";
-        session.callShot(hit, undefined, shootSeq);
+        if (document.pointerLockElement === canvas) fire(room, me.id);
+        else fire(room, me.id, e.clientX, e.clientY);
       }
     };
     const onPointerMovePaint = (e: PointerEvent) => {
@@ -651,10 +688,25 @@ export function GameView({
     window.addEventListener("pointerup", onPointerUpPaint);
     window.addEventListener("pointercancel", onPointerUpPaint);
 
+    function flushMissed(room: RoomState) {
+      if (!missedAcc.size || room.phase !== "hunt") return room;
+      const missed = { ...room.missed };
+      for (const [id, pts] of missedAcc) missed[id] = Math.round(((missed[id] ?? 0) + pts) * 100) / 100;
+      missedAcc.clear();
+      lastMissedFlush = Date.now();
+      return { ...room, missed };
+    }
+
+    publishPending.current = () => {
+      if (session.kind !== "online") return;
+      const room = session.getRoom();
+      if (session.isHost() && room.phase === "hunt" && missedAcc.size) session.setRoom(flushMissed(room));
+    };
+
     const unshot = session.onShot((hunterId, targetId) => {
       if (!session.isHost()) return;
       const result = processFire(
-        session.getRoom(),
+        flushMissed(session.getRoom()),
         snapsFrom(session),
         hunterId,
         targetId,
@@ -689,7 +741,7 @@ export function GameView({
       // (capped so a backgrounded tab does not teleport them) instead of crawling at 30% speed.
       const botDt = Math.min(0.25, (t - last) / 1000);
       last = t;
-      const room = session.getRoom();
+      let room = session.getRoom();
       if (room.mapId !== bakedId) {
         world.loadMap(room.mapId);
         bakedId = room.mapId;
@@ -703,28 +755,13 @@ export function GameView({
       if (touchFireRef.current !== seenTouchFire) {
         seenTouchFire = touchFireRef.current;
         if (!mobilePortraitRef.current && !paintOpenRef.current && !helpRef.current && !watchingRef.current && me && room.phase === "hunt" && isHunter(room, me.id)) {
-          const shotAt = Date.now();
-          const ammoLeft = room.ammoEnabled ? (room.ammo?.[me.id] ?? 0) : Infinity;
-          if (shotAt - lastShot >= SHOT_COOLDOWN && ammoLeft > 0) {
-            lastShot = shotAt;
-            world.playShot(me.id, true);
-            const shootSeq = Number(session.me().get("shootSeq") ?? 0) + 1;
-            session.me().set("shootSeq", shootSeq, true);
-            const aim = world.aimPlayer(me.id);
-            const target = aim ? players.find((p) => p.id === aim.id) : undefined;
-            const hit =
-              aim &&
-              target &&
-              aim.dist <= tagRangeForCamouflage(target.camoScore) + 1.2 &&
-              hiderAlive(room, aim.id)
-                ? aim.id
-                : "";
-            session.callShot(hit, undefined, shootSeq);
-          }
+          fire(room, me.id);
         }
       }
 
       if (room.round !== seenRound) {
+        missedAcc.clear();
+        hostTauntSeq.clear();
         seenRound = room.round;
         seenPhase = room.phase;
         if (me && room.round > 0) {
@@ -739,12 +776,15 @@ export function GameView({
           session.me().set("z", spawn.z, true);
           session.me().set("fill", WHITE, true);
           session.me().set("blobs", [], true);
+          session.me().set("twin", null, true);
+          session.me().set("tauntSeq", 0, true);
           session.me().set("camoScore", 0, true);
           session.me().set("pose", "stand", true);
           session.me().set("role", role, true);
           session.me().set("alive", role !== "spectator", true);
           session.me().set("ready", false, true);
           setTargetColor("");
+          setTargetRoughness(null);
           setPaintOpen(false);
           world.exitWatch();
           watchingRef.current = false;
@@ -755,14 +795,31 @@ export function GameView({
       if (room.phase !== seenPhase) {
         const from = seenPhase;
         seenPhase = room.phase;
+        if (room.phase === "hunt") {
+          lastWhistle.clear();
+          lastForced = lastMissedShown = lastMissedFlush = Date.now();
+          if (isSearchRace(room) && me && isParticipant(room, me.id)) {
+            const idx = room.participantIds.indexOf(me.id);
+            const start = map.spawns[(idx + 1) % room.participantIds.length];
+            world.setLocal(start.x, start.z, 0);
+            session.me().set("pose", "stand", true);
+            session.me().set("x", start.x, true);
+            session.me().set("y", 0, true);
+            session.me().set("z", start.z, true);
+          }
+        }
+        if (room.phase === "reveal" || room.phase === "result") {
+          exitPointerLockSafely();
+          world.exitWatch();
+          watchingRef.current = paintOpenRef.current = paintHeld = false;
+          setWatching(false);
+          setPaintOpen(false);
+          setReviewIndex(null);
+          input.clearAll();
+        }
         if (from === "prepare" && room.phase === "hide" && me && isParticipant(room, me.id)) {
           // Roulette is over: hiders scatter to their spawns, hunters wait at theirs.
-          const role = roleOf(room, me.id);
-          const idx = Math.max(0, players.findIndex((p) => p.id === me.id));
-          const spawn =
-            role === "hunter"
-              ? map.hunterSpawns[idx % map.hunterSpawns.length]
-              : map.spawns[idx % map.spawns.length];
+          const spawn = roleSpawn(map, room, me.id);
           world.setLocal(spawn.x, spawn.z, 0);
           session.me().set("x", spawn.x, true);
           session.me().set("y", 0, true);
@@ -797,6 +854,7 @@ export function GameView({
       // mode (watch camera, paint panel, wall cling) so aiming and shooting work.
       const hunterNow = !!me && room.phase === "hunt" && isHunter(room, me.id);
       if (hunterNow && !wasHunterRole) {
+        if (pose !== "stand") session.me().set("pose", "stand", true);
         if (watchingRef.current) {
           world.exitWatch();
           watchingRef.current = false;
@@ -815,7 +873,7 @@ export function GameView({
       wasHunterRole = hunterNow;
       if (watchingRef.current && !mobilePortraitRef.current) world.stepSpectate(dt, frameKeys);
       const localMoving =
-        !mobilePortraitRef.current &&
+        room.phase !== "reveal" && room.phase !== "result" && !hunterWait && !mobilePortraitRef.current &&
         !watchingRef.current &&
         (frameKeys.has("w") ||
           frameKeys.has("a") ||
@@ -829,10 +887,15 @@ export function GameView({
       const moved = world.stepLocal(
         dt,
         { keys: frameKeys, paintOpen: paintOpenRef.current, tool: toolRef.current, color: colorRef.current, brush: brushRef.current },
-        !mobilePortraitRef.current && !hunterWait && room.phase !== "result" && room.phase !== "prepare" && !watchingRef.current,
+        !mobilePortraitRef.current && !hunterWait && room.phase !== "reveal" && room.phase !== "result" && room.phase !== "prepare" && !watchingRef.current,
         pose,
         ghost,
       );
+      if (sampleOrigin && Math.hypot(moved.x - sampleOrigin.x, moved.z - sampleOrigin.z) > 2) {
+        sampleOrigin = undefined;
+        setTargetColor("");
+        setTargetRoughness(null);
+      }
       // A caught player bursts off the wall: drop the cling so the ghost can roam.
       if (ghost && world.clinging()) world.exitCling();
       // Clinging always shows the stick pose; letting go of the wall (Space/E over the top)
@@ -843,9 +906,16 @@ export function GameView({
       } else if (wasClinging && pose === "stick") {
         session.me().set("pose", "stand", true);
       }
+      if (hunterNow && !clingingNow && (pose === "stand" || pose === "crouch")) {
+        const stance = world.crouching ? "crouch" : "stand";
+        if (pose !== stance) session.me().set("pose", stance, true);
+      }
       wasClinging = clingingNow;
-      if (!watchingRef.current) session.me().set("yaw", world.yaw, false);
 
+      if (paintOpenRef.current && room.phase !== "lobby" && !hiderAlive(room, session.myId())) {
+        paintHeld = paintOpenRef.current = false;
+        setPaintOpen(false);
+      }
       if (me && room.phase === "hunt" && hiderAlive(room, me.id)) {
         if (Date.now() - lastForced > (room.forcedTauntSec || 45) * 1000) {
           lastForced = Date.now();
@@ -855,10 +925,12 @@ export function GameView({
 
       if (t - lastSync > 1000 / SYNC_HZ) {
         lastSync = t;
-        session.me().set("x", moved.x, false);
-        session.me().set("y", world.localY, false);
-        session.me().set("z", moved.z, false);
-        session.me().set("yaw", world.yaw, false);
+        // Unreliable updates may never reach a reconnecting client. Keep the last resting position.
+        const reliable = session.kind === "online" && (!localMoving || t - lastPresence > 2000);
+        session.me().set("x", moved.x, reliable);
+        session.me().set("y", world.localY, reliable);
+        session.me().set("z", moved.z, reliable);
+        session.me().set("yaw", world.yaw, reliable);
         // Running targets are free to shoot at (original ammo rule); publish it with the position.
         if (Boolean(session.me().get("moving")) !== localMoving) session.me().set("moving", localMoving, false);
         if (session.kind === "online" && t - lastPresence > 2000) {
@@ -869,6 +941,8 @@ export function GameView({
         session.me().set("y", world.localY, false);
       }
 
+      // Touch shots and practice bots can synchronously change the room during this frame.
+      room = session.getRoom();
       if (session.isHost()) {
         const livePlayers = players;
         if (!wasHost) {
@@ -878,7 +952,11 @@ export function GameView({
           for (const p of session.players()) hostTauntSeq.set(p.id, Number(p.get("tauntSeq") ?? 0));
         }
         const reconciled = reconcileRoomPlayers(room, livePlayers);
-        let next = tickRoom(reconciled, livePlayers, Date.now());
+        const nowMs = Date.now();
+        let next = tickRoom(reconciled, livePlayers, nowMs);
+        if (reconciled.phase === "hunt" && next.phase === "reveal" && missedAcc.size) {
+          next = tickRoom(flushMissed(reconciled), livePlayers, nowMs);
+        }
         // Missed Spot: still hiders in a hunter's view earn points; flush to the room every few seconds.
         if (room.phase === "hunt" && next.phase === "hunt") {
           missedSightDt += dt;
@@ -891,14 +969,7 @@ export function GameView({
               missedAcc.set(id, (missedAcc.get(id) ?? 0) + pts);
             }
           }
-          const nowMs = Date.now();
-          if (missedAcc.size > 0 && nowMs - lastMissedFlush > MISSED_FLUSH_MS) {
-            lastMissedFlush = nowMs;
-            const merged = { ...next.missed };
-            for (const [id, pts] of missedAcc) merged[id] = Math.round(((merged[id] ?? 0) + pts) * 100) / 100;
-            missedAcc.clear();
-            next = { ...next, missed: merged };
-          }
+          if (nowMs - lastMissedFlush > MISSED_FLUSH_MS) next = flushMissed(next);
           if (nowMs - lastMissedShown > MISSED_SHOWN_MS) {
             lastMissedShown = nowMs;
             next = { ...next, missedShown: { ...next.missed } };
@@ -913,14 +984,17 @@ export function GameView({
           const prev = hostTauntSeq.get(p.id) ?? 0;
           if (seq > prev) {
             hostTauntSeq.set(p.id, seq);
+            if (next.phase !== "hunt" || isHunter(next, p.id) || !isParticipant(next, p.id)) continue;
+            if (Date.now() - (lastWhistle.get(p.id) ?? 0) < TAUNT_COOLDOWN) continue;
+            lastWhistle.set(p.id, Date.now());
             next = {
               ...next,
               taunts: [
                 ...next.taunts,
                 {
                   id: p.id,
-                  x: Number(p.get("tauntX") ?? 0),
-                  y: Number(p.get("tauntY") ?? 0),
+                  x: Number(p.get("x") ?? 0),
+                  y: Number(p.get("z") ?? 0),
                   at: Date.now(),
                 },
               ].slice(-12),
@@ -939,11 +1013,14 @@ export function GameView({
         }
         if (
           next.phase !== room.phase ||
+          next.clueEndsAt !== room.clueEndsAt ||
+          next.passed !== room.passed ||
+          next.imprints !== room.imprints ||
           next.phaseEndsAt !== room.phaseEndsAt ||
           next.caughtIds.length !== room.caughtIds.length ||
           JSON.stringify(next.hunterIds) !== JSON.stringify(room.hunterIds) ||
           JSON.stringify(next.caughtIds) !== JSON.stringify(room.caughtIds) ||
-          next.taunts.length !== room.taunts.length ||
+          next.taunts !== room.taunts ||
           next.winner !== room.winner ||
           next.round !== room.round ||
           next.hostId !== room.hostId ||
@@ -960,11 +1037,34 @@ export function GameView({
         }
       } else {
         wasHost = false;
+        missedAcc.clear();
       }
 
+      if (room.phase === "hunt") {
+        for (const t of room.taunts) {
+          if ((heard.get(t.id) ?? 0) >= t.at) continue;
+          heard.set(t.id, t.at);
+          const dx = t.x - world.localX, dz = t.y - world.localZ;
+          const distance = Math.hypot(dx, dz);
+          if (!audio || audio.state !== "running" || !Number.isFinite(distance)) continue;
+          const tone = audio.createOscillator();
+          const pan = audio.createStereoPanner();
+          const volume = audio.createGain();
+          const start = audio.currentTime;
+          pan.pan.value = (Math.cos(world.yaw) * dx - Math.sin(world.yaw) * dz) / Math.max(1, distance);
+          tone.frequency.setValueAtTime(980, start);
+          tone.frequency.linearRampToValueAtTime(1480, start + 0.13);
+          tone.frequency.linearRampToValueAtTime(1120, start + 0.39);
+          volume.gain.setValueAtTime(0, start);
+          volume.gain.linearRampToValueAtTime(0.11 / (1 + distance / 8), start + 0.04);
+          volume.gain.exponentialRampToValueAtTime(0.0001, start + 0.46);
+          tone.connect(volume).connect(pan).connect(audio.destination);
+          tone.start(start);
+          tone.stop(start + 0.47);
+        }
+      }
       const fpsHunt = !!(me && isHunter(room, me.id) && room.phase === "hunt");
-      const live = players;
-      world.syncPlayers(live, session.myId(), room, { localMoving, dt, hideLocal: fpsHunt });
+      world.syncPlayers(withImprints(room, players), session.myId(), room, { localMoving, dt, hideLocal: fpsHunt && !world.hunterTps });
       world.updateCamera({
         paintOpen: paintOpenRef.current,
         hunterHide: hunterWait,
@@ -1039,6 +1139,10 @@ export function GameView({
       canvas.removeEventListener("webglcontextrestored", onContextRestored);
       ro.disconnect();
       input.clearAll();
+      window.removeEventListener("pointerdown", enableSound);
+      window.removeEventListener("keydown", enableSound);
+      void audio?.close();
+      publishPending.current = () => {};
       unshot();
       undoor();
       world.dispose();
@@ -1062,17 +1166,17 @@ export function GameView({
   const myRole = me ? roleOf(hud, me.id) : "spectator";
   const canTaunt = hud.phase === "hunt" && myRole !== "hunter" && isParticipant(hud, me?.id ?? "");
   const canWatch =
-    !!me &&
+    !!me && !(isSearchRace(hud) && hud.phase === "hide") &&
     (watching || hud.phase === "lobby" || ((hud.phase === "hide" || hud.phase === "hunt") && (hiderAlive(hud, me.id) || myRole === "spectator")));
-  const showPoses = !watching && hud.phase !== "reveal" && hud.phase !== "result" && !(myRole === "hunter" && hud.phase === "hunt");
+  const showPoses = !watching && (hud.phase === "lobby" || ((hud.phase === "hide" || hud.phase === "hunt") && myRole === "hider"));
   const camouflage = camouflageMeter(
     me?.fill ?? WHITE,
     me?.blobs ?? [],
     targetColor,
-    me?.roughness ?? roughness,
+    roughness,
     targetRoughness ?? undefined,
   );
-  // Surface finish is part of the disguise; publish it like fill/blobs so hunters' visibility math sees it.
+  // Surface finish is visible on remote bodies.
   useEffect(() => {
     if (Number(session.me().get("roughness") ?? 0.7) !== roughness) {
       session.me().set("roughness", roughness, true);
@@ -1084,8 +1188,26 @@ export function GameView({
       session.me().set("camoScore", score, false);
     }
   }, [camouflage.score, session]);
+  const clue = hud.mode === "clue" && hud.phase === "hunt" ? people.find((p) => p.id === activeClue(hud)) : undefined;
+  const clueCanvas = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const ctx = clueCanvas.current?.getContext("2d");
+    if (ctx && clue) drawBodyPreview(ctx, clue.fill, clue.blobs);
+  }, [clue]);
   const hunterHide = myRole === "hunter" && hud.phase === "hide";
   const timeLeft = remaining(hud, nowTick);
+  const reviewOrder = [...new Set([...Object.keys(hud.missed), ...hud.participantIds])];
+  const hideouts = people.filter((p) => hud.participantIds.includes(p.id) && !hud.hunterIds.includes(p.id))
+    .sort((a, b) => reviewOrder.indexOf(a.id) - reviewOrder.indexOf(b.id));
+  const count = hideouts.length;
+  const current = count ? (reviewIndex ?? Math.min(count - 1, Math.floor(Math.max(0, hud.revealTime - timeLeft) * count / hud.revealTime))) % count : 0;
+  const focus = hud.phase === "reveal" ? hideouts[current] : undefined;
+  useEffect(() => {
+    reviewStep.current = (step) => {
+      if (count) setReviewIndex((current + step + count) % count);
+    };
+    if (worldRef.current) worldRef.current.reviewId = focus?.id ?? "";
+  }, [count, current, focus?.id]);
   const phaseAnnouncement =
     hud.phase === "lobby"
       ? "대기실"
@@ -1096,8 +1218,8 @@ export function GameView({
           : hud.phase === "hunt"
             ? "수색 중"
             : hud.phase === "reveal"
-              ? "검증 라운드"
-              : hud.winner === "hiders"
+              ? "은신처 공개"
+              : isSearchRace(hud) ? "개인전 결과" : hud.winner === "hiders"
                 ? "카멜레온 승리"
                 : "술래 승리";
 
@@ -1110,6 +1232,7 @@ export function GameView({
     if (players.length < 2) return;
     session.setRoom(beginRound(room, players.map((p) => p.id), Date.now()));
     setTargetColor("");
+    setTargetRoughness(null);
   };
 
   const toggleWatching = () => {
@@ -1254,7 +1377,7 @@ export function GameView({
           room={hud}
           people={people}
           serverName={serverName}
-          roomLabel={roomLabel}
+          roomLabel={roomTitle}
           onStart={() => startRound(false)}
         />
       )}
@@ -1307,7 +1430,7 @@ export function GameView({
           </div>
         )}
 
-        <div aria-live="polite" aria-atomic="false" className="hud-feed pointer-events-none absolute left-3 top-[4.5rem] z-30 flex w-[min(100%,300px)] flex-col gap-1.5">
+        <div aria-live="polite" aria-atomic="false" className={`hud-feed pointer-events-none absolute left-3 top-[4.5rem] z-30 flex w-[min(100%,300px)] flex-col gap-1.5 ${clue ? "hidden" : ""}`}>
           {(hud.feed ?? [])
             .filter((f) => nowTick - f.at < 9000)
             .slice(-6)
@@ -1327,7 +1450,7 @@ export function GameView({
         <header className="game-topbar pointer-events-none absolute left-0 right-0 top-0 z-10 grid grid-cols-[1fr_auto_1fr] items-start gap-2 p-3">
           <div className="min-w-0 justify-self-start rounded-2xl bg-black/45 px-3 py-2 backdrop-blur-sm">
             <div className="text-[11px] tracking-wide text-lime/80">
-              {serverName} · {roomLabel}
+              {serverName} · {roomTitle}
               {session.kind === "practice" ? " · AI 매치" : ""} · Three.js
             </div>
             <div className="font-display text-lg leading-none">
@@ -1335,8 +1458,8 @@ export function GameView({
               {hud.phase === "prepare" && "역할 확인 · 곧 위장 시작"}
               {hud.phase === "hide" && "위장 시간"}
               {hud.phase === "hunt" && "수색 중"}
-              {hud.phase === "reveal" && "검증 라운드"}
-              {hud.phase === "result" && (hud.winner === "hiders" ? "카멜레온 승리" : "술래 승리")}
+              {hud.phase === "reveal" && "은신처 공개"}
+              {hud.phase === "result" && (isSearchRace(hud) ? "개인전 결과" : hud.winner === "hiders" ? "카멜레온 승리" : "술래 승리")}
             </div>
           </div>
           {hud.phase === "prepare" || hud.phase === "hide" || hud.phase === "hunt" || hud.phase === "reveal" ? (
@@ -1392,7 +1515,7 @@ export function GameView({
                 <div className="absolute left-1/2 -bottom-1.5 h-2 w-0.5 -translate-x-1/2 bg-lime" />
               </div>
             </div>
-            {hud.ammoEnabled && (
+            {!isSearchRace(hud) && hud.ammoEnabled && (
               <div className="pointer-events-none absolute bottom-28 left-1/2 z-20 -translate-x-1/2 rounded-full bg-black/60 px-4 py-2 text-center">
                 <div className="text-[11px] tracking-wide text-white/65">탄약</div>
                 <div className="flex items-center justify-center gap-1">
@@ -1414,7 +1537,17 @@ export function GameView({
           </>
         )}
 
-        {hud.phase === "prepare" && <RoulettePanel room={hud} people={people} myId={session.myId()} />}
+        {hud.phase === "prepare" && (isSearchRace(hud)
+          ? <div className="absolute left-1/2 top-1/3 -translate-x-1/2 rounded-2xl bg-black/80 p-5 text-center font-display text-2xl text-lime">모두 위장한 뒤 서로 찾으세요</div>
+          : <RoulettePanel room={hud} people={people} myId={session.myId()} />)}
+        {clue && <aside className="pointer-events-none absolute left-3 top-20 z-20 rounded-xl bg-black/80 p-2 text-center text-xs">
+          <canvas width={104} height={104} ref={clueCanvas} aria-label="이번 표적의 페인트" />
+          {clue.id === session.myId() ? "내 위장 방어 중" : "이 무늬를 찾으세요"} · {Math.max(0, Math.ceil(((hud.clueEndsAt ?? 0) - nowTick) / 1000))}초
+        </aside>}
+        {hud.mode === "twin" && hud.phase === "hide" && myRole === "hider" && (
+          <button className="absolute left-1/2 top-20 z-20 -translate-x-1/2 rounded-xl bg-black/70 px-4 py-3 text-sm text-lime"
+            onClick={() => twinRef.current()}>{me?.twin ? "분신 회수" : "분신 놓기"} · Q</button>
+        )}
 
         {hunterHide && (
           <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#0b100d] text-center">
@@ -1425,7 +1558,7 @@ export function GameView({
           </div>
         )}
 
-        {atDoor && !paintOpen && (
+        {atDoor && !paintOpen && hud.phase !== "reveal" && hud.phase !== "result" && (
           <div className="pointer-events-none absolute left-1/2 bottom-28 z-30 -translate-x-1/2 rounded-full bg-black/70 px-4 py-2 text-sm">
             <span className="font-display text-lime">E / 문 버튼</span> 문 열기/닫기
           </div>
@@ -1490,14 +1623,14 @@ export function GameView({
           <ResultPanel room={hud} people={people} host={session.isHost()} onNext={() => startRound(true)} />
         )}
 
-        {hud.phase === "reveal" && <RevealPanel room={hud} timeLeft={timeLeft} />}
+        {focus && <RevealPanel room={hud} player={focus} onStep={(step) => reviewStep.current(step)} />}
 
-        {!hunterHide && hud.phase !== "result" && hud.phase !== "reveal" && (
+        {!hunterHide && !clue && !hud.feed.some((f) => nowTick - f.at < 9000) && hud.phase !== "result" && hud.phase !== "reveal" && (
           <div id="game-instructions" className="absolute left-3 top-[4.6rem] z-10 max-w-[360px] rounded-2xl bg-black/40 px-3 py-2 text-[12px] leading-relaxed text-white/80 backdrop-blur-sm">
             {myRole === "hunter" && hud.phase === "hunt" ? (
               <>
                 <div>술래 1인칭 · 우클릭 3인칭 · WASD · Shift 달리기 · Ctrl 숙이기</div>
-                <div className="mt-1 text-pink">좌클릭 발견 · {hud.ammoEnabled ? "탄 1발 소모 · " : "탄약 제한 없음 · "}Tab 현황</div>
+                <div className="mt-1 text-pink">좌클릭 발견 · {!isSearchRace(hud) && hud.ammoEnabled ? "탄 1발 소모 · " : "탄약 제한 없음 · "}Tab 현황</div>
               </>
             ) : (
               <>
@@ -1548,7 +1681,7 @@ export function GameView({
                 {watching ? "관전 중" : "관전"}
               </button>
             )}
-            {myRole !== "hunter" && hud.phase !== "result" && hud.phase !== "reveal" && (
+            {showPoses && (
               <button
                 type="button"
                 aria-keyshortcuts="F"
@@ -1584,11 +1717,11 @@ export function GameView({
 
         {!hunterHide && hud.phase !== "result" && hud.phase !== "reveal" && !paintOpen && (
           <TouchControls
-            canWatch={myRole === "hider" || myRole === "spectator" || hud.phase === "lobby"}
+            canWatch={canWatch}
             canFire={myRole === "hunter" && hud.phase === "hunt"}
             clinging={clinging}
             canOpenDoor={atDoor && !watching && !clinging}
-            canPaint={myRole !== "hunter"}
+            canPaint={showPoses}
             watching={watching}
             paintOpen={paintOpen}
             onTogglePaint={() => setPaintOpen((v) => !v)}
@@ -1608,7 +1741,7 @@ export function GameView({
           />
         )}
 
-        {paintOpen && myRole !== "hunter" && hud.phase !== "result" && hud.phase !== "reveal" && (
+        {paintOpen && showPoses && (
           <aside
             className="paint-panel absolute bottom-24 right-3 z-20 max-h-[calc(100dvh-6rem)] w-[230px] overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#121a16]/95 p-3 shadow-xl"
             role="dialog"
@@ -1622,6 +1755,14 @@ export function GameView({
               </button>
             </div>
             <canvas ref={previewRef} width={200} height={200} aria-label="현재 내 캐릭터 미리보기" className="paint-preview w-full rounded-xl bg-[#0b100d]" />
+            <div className="paint-orbit mt-2 flex gap-1 text-xs">
+              <button type="button" aria-label="왼쪽으로 돌려 보기" className="rounded-lg bg-white/10 px-3 py-2" onClick={() => { if (worldRef.current) worldRef.current.paintAngle -= Math.PI / 4; }}>↶</button>
+              <button type="button" className="flex-1 rounded-lg bg-white/10" onClick={() => {
+                const world = worldRef.current;
+                if (world) world.paintPreview = !world.paintPreview;
+              }}>술래 거리 보기</button>
+              <button type="button" aria-label="오른쪽으로 돌려 보기" className="rounded-lg bg-white/10 px-3 py-2" onClick={() => { if (worldRef.current) worldRef.current.paintAngle += Math.PI / 4; }}>↷</button>
+            </div>
             <div className="paint-tools mt-2 flex gap-1">
               {(
                 [
@@ -1673,7 +1814,7 @@ export function GameView({
             </label>
             <div className="paint-meter mt-3 rounded-xl border border-white/10 bg-white/5 p-2.5">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold">위장도</span>
+                <span className="font-semibold">표본 위장도</span>
                 <span className={camouflage.score !== null && camouflage.score >= 68 ? "text-lime" : "text-pink"}>
                   {camouflage.score === null ? "—" : `${camouflage.score}%`}
                 </span>
@@ -1788,7 +1929,7 @@ export function GameView({
         <AccessibleModal titleId="game-menu-title" onClose={() => setMenuOpen(false)} panelClassName="w-full max-w-sm rounded-3xl bg-[#17241c] p-5 shadow-2xl break-keep">
           <h2 id="game-menu-title" className="font-display text-2xl">메뉴</h2>
           <p className="mt-1 truncate text-xs text-white/60">
-            {serverName} · {roomLabel} · {hud.phase === "lobby" ? "대기실" : hud.phase === "hunt" ? "수색 중" : hud.phase === "hide" ? "위장 중" : "라운드"}
+            {serverName} · {roomTitle} · {hud.phase === "lobby" ? "대기실" : hud.phase === "hunt" ? "수색 중" : hud.phase === "hide" ? "위장 중" : "라운드"}
           </p>
           <label className="mt-4 block rounded-xl bg-white/6 p-3">
             <span className="flex items-center justify-between text-sm">
@@ -1832,7 +1973,10 @@ export function GameView({
             type="button"
             className="mt-3 h-11 w-full rounded-full border border-pink/50 text-sm font-semibold text-pink transition hover:bg-pink/10 active:scale-[0.98]"
             onClick={() => {
-              if (window.confirm("방을 나갈까요? 진행 중인 라운드에서는 빠지게 됩니다.")) session.leave();
+              if (window.confirm("방을 나갈까요? 진행 중인 라운드에서는 빠지게 됩니다.")) {
+                publishPending.current();
+                session.leave();
+              }
             }}
           >
             방 나가기
@@ -1850,7 +1994,7 @@ export function GameView({
             <li>위치 → 자세 → 스포이드 → 페인트 순서가 정석입니다. 색만 맞추면 윤곽으로 들킵니다.</li>
             <li>WASD 걷기, Shift 달리기, Space 점프. 벽 앞에서 Space를 누르면 붙고, 붙은 뒤 E로 오르고 Q로 내려가며 Space로 뗍니다.</li>
             <li>화면의 자세 버튼으로 몸의 형태를 고르고, F로 페인트를 엽니다. Space로 벽 색을 빨아 칠하고, T로 휘파람, V로 관전, E로 문을 엽니다. 열고 지나가면 닫힙니다.</li>
-            <li>위장도가 높으면 술래 화면에서 멀리 있을 때 희미하게 보이고, 가까이 접근할수록 선명해집니다. 움직이면 더 쉽게 드러납니다.</li>
+            <li>위장도는 찍은 표면과의 유사도입니다. 몸의 윤곽과 무늬를 배경에 맞추세요. 사거리는 위장도와 관계없이 8m입니다.</li>
             <li>술래는 1인칭으로 맵을 수색합니다. 우클릭으로 3인칭을 전환하고, 가까이 조준해 맞히면 상대를 발견합니다. 탄약 제한은 방 옵션입니다.</li>
             <li>기본 숨바꼭질에서는 발견된 Hider가 관전 상태가 됩니다. 감염은 별도 커스텀 모드입니다.</li>
             <li>Tab을 누르면 참여자·생존자·탈락자와 점수가 나옵니다. 발견 +{SCORE_TAG}, 생존 승리 +{SCORE_SURVIVE}, 술래 승리 +{SCORE_HUNT_WIN}.</li>

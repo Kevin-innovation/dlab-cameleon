@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { WHITE } from "../config";
 import { PART_BASE, POSE_SHAPES } from "../poses";
+import { brushScale, PAINT_GRID, readUndercoat } from "../camouflage";
 import { BODY_PARTS, BODY_SCALE, type BodyPart, type BodySize, type PaintBlob, type Pose } from "../types";
 
 export type PartLayer = {
@@ -26,7 +27,6 @@ export type CharacterRig = {
   parts: Record<BodyPart, PartLayer>;
   fill: string;
   blobs: PaintBlob[];
-  stealthOpacity: number;
   roughness: number;
   bodySize: BodySize;
   pose: Pose;
@@ -39,27 +39,6 @@ export type CharacterRig = {
   shootSeq: number;
   catching: boolean;
 };
-
-/**
- * Physical extent each part's UV square maps onto (metres): u wraps the circumference,
- * v runs along the height. A blob radius is expressed in torso-u units, so the same
- * brush paints the same real-world size on a thin leg as on the torso.
- */
-const PART_UV_EXTENT: Record<BodyPart, { u: number; v: number }> = {
-  torso: { u: 2 * Math.PI * 0.22, v: 0.55 + 0.44 },
-  head: { u: 2 * Math.PI * 0.2, v: Math.PI * 0.2 },
-  legL: { u: 2 * Math.PI * 0.09, v: 0.42 + 0.18 },
-  legR: { u: 2 * Math.PI * 0.09, v: 0.42 + 0.18 },
-  armL: { u: 2 * Math.PI * 0.07, v: 0.38 + 0.14 },
-  armR: { u: 2 * Math.PI * 0.07, v: 0.38 + 0.14 },
-};
-
-/** Radius scale (u, v) that turns a torso-u radius into this part's UV space. */
-function brushScale(part: BodyPart) {
-  const torso = PART_UV_EXTENT.torso;
-  const extent = PART_UV_EXTENT[part] ?? torso;
-  return { su: torso.u / extent.u, sv: torso.u / extent.v };
-}
 
 function strokePath(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number, ru: number, rv: number) {
   // Draw an elliptical brush by stroking in a squashed coordinate system.
@@ -105,11 +84,19 @@ function stampBlob(ctx: CanvasRenderingContext2D, b: PaintBlob, w: number, h: nu
   }
 }
 
+function drawUndercoat(ctx: CanvasRenderingContext2D, blobs: PaintBlob[], part: BodyPart, x: number, y: number, w: number, h: number) {
+  readUndercoat(blobs[0]?.undercoat?.[part], (start, length, color) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(x + start % PAINT_GRID * w / PAINT_GRID, y + Math.floor(start / PAINT_GRID) * h / PAINT_GRID, length * w / PAINT_GRID, h / PAINT_GRID);
+  });
+}
+
 function paintCanvas(ctx: CanvasRenderingContext2D, fill: string, blobs: PaintBlob[], part: BodyPart) {
   const w = ctx.canvas.width;
   const h = ctx.canvas.height;
   ctx.fillStyle = fill || WHITE;
   ctx.fillRect(0, 0, w, h);
+  drawUndercoat(ctx, blobs, part, 0, 0, w, h);
   for (const b of blobs) {
     if (b.part && b.part !== part) continue;
     if (!b.part && part !== "torso") continue;
@@ -267,7 +254,6 @@ export function createCharacter(name: string, playerId: string): CharacterRig {
     parts,
     fill: WHITE,
     blobs: [],
-    stealthOpacity: 1,
     roughness: 0.7,
     bodySize: "normal",
     pose: "stand",
@@ -298,7 +284,7 @@ export function setCharacterName(rig: CharacterRig, name: string) {
 
 export function applyPaint(rig: CharacterRig, fill: string, blobs: PaintBlob[]) {
   const last = blobs[blobs.length - 1];
-  const sig = `${fill}|${blobs.length}|${last?.part ?? ""}|${last?.c ?? ""}|${last?.x ?? 0}|${last?.tx ?? ""}|${last?.ty ?? ""}`;
+  const sig = `${fill}|${blobs.length}|${last?.part ?? ""}|${last?.c ?? ""}|${last?.x ?? 0}|${last?.y ?? 0}|${last?.r ?? 0}|${last?.tx ?? ""}|${last?.ty ?? ""}`;
   if (rig.paintSig === sig) return;
   rig.fill = fill;
   rig.blobs = blobs;
@@ -319,19 +305,6 @@ export function applyFinish(rig: CharacterRig, roughness: number) {
     const mat = part.mesh.material as THREE.MeshStandardMaterial;
     mat.roughness = 0.15 + next * 0.8;
     mat.metalness = (1 - next) * 0.25;
-  }
-}
-
-export function setCamouflageLook(rig: CharacterRig, opacity: number) {
-  const next = Math.max(0.24, Math.min(1, opacity));
-  if (Math.abs(rig.stealthOpacity - next) < 0.015) return;
-  rig.stealthOpacity = next;
-  if (rig.ghost) return;
-  for (const part of Object.values(rig.parts)) {
-    const mat = part.mesh.material as THREE.MeshStandardMaterial;
-    mat.transparent = true;
-    mat.opacity = next;
-    mat.depthWrite = next > 0.72;
   }
 }
 
@@ -381,8 +354,8 @@ export function setGhostLook(rig: CharacterRig, ghost: boolean) {
   for (const part of Object.values(rig.parts)) {
     const mat = part.mesh.material as THREE.MeshStandardMaterial;
     mat.transparent = true;
-    mat.opacity = ghost ? 0.28 : rig.stealthOpacity;
-    mat.depthWrite = ghost ? false : rig.stealthOpacity > 0.72;
+    mat.opacity = ghost ? 0.28 : 1;
+    mat.depthWrite = !ghost;
     mat.emissive.set(ghost ? "#7ecbff" : "#000000");
     mat.emissiveIntensity = ghost ? 0.45 : 0;
     part.mesh.castShadow = !ghost && rig.pose !== "stick";
@@ -448,8 +421,8 @@ export function animateCharacter(
     applyPose(rig, rig.pose);
     for (const part of Object.values(rig.parts)) {
       const mat = part.mesh.material as THREE.MeshStandardMaterial;
-      mat.opacity = opts.ghost ? 0.28 : rig.stealthOpacity;
-      mat.depthWrite = opts.ghost ? false : rig.stealthOpacity > 0.72;
+      mat.opacity = opts.ghost ? 0.28 : 1;
+      mat.depthWrite = !opts.ghost;
       mat.emissive.set(opts.ghost ? "#7ecbff" : "#000000");
       mat.emissiveIntensity = opts.ghost ? 0.45 : 0;
     }
@@ -605,6 +578,7 @@ export function drawBodyPreview(
     const box = boxes[id];
     ctx.fillStyle = fill || WHITE;
     ctx.fillRect(box.x, box.y, box.w, box.h);
+    drawUndercoat(ctx, blobs, id, box.x, box.y, box.w, box.h);
     ctx.strokeStyle = "rgba(0,0,0,0.25)";
     ctx.strokeRect(box.x, box.y, box.w, box.h);
     for (const b of blobs) {

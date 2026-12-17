@@ -5,9 +5,8 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { GRAVITY, JUMP_SPEED, LOOK_SENS, PAINT_SPEED, PLAYER_SPEED, RUN_SPEED, SNEAK_SPEED, WHITE } from "../config";
 import { BOX_COLLIDE_OUTSET, doorColliders, getMap, mapColliders } from "../maps";
 import type { BodyPart, BoxDef, Collider, DoorDef, GameMap, PaintBlob, PlayerSnap, Pose, PropKind, RoomState } from "../types";
-import { hiderAlive, isGhost, isHunter } from "../round";
+import { isSearchRace, hiderAlive, isGhost, isHunter } from "../round";
 import { BODY_SCALE, effectiveBodySize, type BodySize } from "../types";
-import { lightLevelAt } from "../camouflage";
 import { ceilingAt } from "../ceiling";
 import {
   blocked,
@@ -33,14 +32,12 @@ import {
   setCharacterName,
   createViewGun,
   extendPaint,
-  setCamouflageLook,
   setGhostLook,
   setNameVisible,
   uvPaint,
   type CharacterRig,
 } from "./character";
 import { makePatternCanvas, rgbToHex } from "./textures";
-import { hunterVisibility } from "../camouflage";
 
 /** Desktop quality ladder walked by adaptQuality(); the first entry is the default. */
 const QUALITY_STEPS: { pixelRatio: number; shadows: boolean; roamingLights: number }[] = [
@@ -88,10 +85,10 @@ export class GameWorld {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   raycaster = new THREE.Raycaster();
+  private sightRay = new THREE.Raycaster();
   pointer = new THREE.Vector2();
   mapGroup = new THREE.Group();
   players = new Map<string, CharacterRig>();
-  private playerVisibility = new Map<string, number>();
   colliders: Collider[] = [];
   private baseColliders: Collider[] = [];
   private doorRigs: { def: DoorDef; pivot: THREE.Group; leaf: THREE.Mesh }[] = [];
@@ -116,6 +113,9 @@ export class GameWorld {
   bodySize: BodySize = "normal";
   /** Hunter the spectator camera is riding along with, if any. */
   private followId: string | null = null;
+  private hideouts = new Map<string, PlayerSnap>();
+  private reviewKey = "";
+  reviewId = "";
   /** Space attached us to the wall; ignore it for detaching until released. */
   private clingSpaceLatch = false;
   /** Last position verified free of colliders; used to undo a push-through. */
@@ -124,6 +124,8 @@ export class GameWorld {
   grounded = true;
   crouching = false;
   hunterTps = false;
+  paintAngle = 0;
+  paintPreview = false;
   watch = false;
   bodyYaw = 0;
   specX = 0;
@@ -397,7 +399,7 @@ export class GameWorld {
                   Math.min(0.08, b.w / 4, b.h / 4, b.d / 4),
                 )
               : new THREE.BoxGeometry(b.w, b.h, b.d);
-      const key = materialKey(b);
+      const key = materialKey(b) + (geo.index ? "|indexed" : "|flat");
       let batch = batches.get(key);
       if (!batch) {
         let mat: THREE.MeshStandardMaterial;
@@ -536,7 +538,7 @@ export class GameWorld {
       mesh.position.set(x, y, z);
       mesh.castShadow = !this.lowSpec;
       mesh.receiveShadow = true;
-      mesh.userData.color = def.color;
+      mesh.userData.color = material instanceof THREE.MeshStandardMaterial ? "#" + material.color.getHexString() : def.color;
       mesh.userData.prop = def.prop;
       group.add(mesh);
       return mesh;
@@ -629,6 +631,15 @@ export class GameWorld {
         rounded(w, h, Math.max(0.055, d), 0.045, frame);
         rounded(w * 0.84, h * 0.78, Math.max(0.025, d * 0.65), 0.02, soft(def.colors?.[0] ?? def.color, 0.9), 0, 0, d * 0.55);
         rounded(w * 0.58, h * 0.08, Math.max(0.028, d * 0.72), 0.012, soft(def.colors?.[1] ?? "#e6c15a", 0.9), 0, h * 0.16, d * 0.57);
+        break;
+      }
+      case "washer": {
+        rounded(w, h, d, 0.09, soft(def.color, 0.46));
+        rounded(w * 0.9, 0.34, 0.08, 0.035, metal("#33475a"), 0, h * 0.36, d / 2);
+        rounded(0.53, 0.16, 0.06, 0.02, soft("#66e5c2"), -0.42, h * 0.36, d / 2 + 0.05);
+        add(new THREE.TorusGeometry(0.61, 0.085, 8, 32), metal("#b6c7d1"), 0, -0.18, d / 2 + 0.025);
+        add(new THREE.CylinderGeometry(0.56, 0.56, 0.055, 32), soft("#1e3949", 0.15), 0, -0.18, d / 2 + 0.02).rotation.x = Math.PI / 2;
+        for (const x of [0.22, 0.55]) add(new THREE.CylinderGeometry(0.105, 0.105, 0.12, 12), soft("#f6bc77"), x, h * 0.36, d / 2 + 0.06).rotation.x = Math.PI / 2;
         break;
       }
       case "barrel": {
@@ -891,6 +902,7 @@ export class GameWorld {
   }
 
   exitWatch() {
+    this.followId = null;
     if (!this.watch) return;
     this.watch = false;
     this.yaw = this.bodyYaw;
@@ -1084,7 +1096,7 @@ export class GameWorld {
         // Sideways probes (arms, a leaning head) must be clear too; otherwise slide along
         // whichever axis keeps them out of the wall.
         const probePose = this.crouching ? "crouch" : pose;
-        const sink = (x: number, z: number) => probePenetration(probePose, x, z, this.yaw, boxes, feet, head);
+        const sink = (x: number, z: number) => probePenetration(probePose, x, z, this.yaw, boxes, feet, head, body.xz);
         // A move may never push a probe deeper into a wall than it already is (turning on the
         // spot can leave one touching); sliding along either axis is tried before giving up.
         const now = sink(this.localX, this.localZ) + 1e-4;
@@ -1244,11 +1256,17 @@ export class GameWorld {
     opts: { hideLocal?: boolean; localMoving?: boolean; dt?: number } = {},
   ) {
     const seen = new Set<string>();
-    this.playerVisibility.clear();
     const self = snaps.find((p) => p.id === myId);
     const dt = opts.dt ?? 0.016;
     const now = Date.now();
-    for (const p of snaps) {
+    const reviewing = room.phase === "reveal";
+    if (room.phase === "prepare" || room.phase === "lobby") this.hideouts.clear();
+    for (const live of snaps) {
+      if (!live.id.startsWith("copy:") && (room.phase === "hide" || room.phase === "hunt") && hiderAlive(room, live.id)) {
+        this.hideouts.set(live.id, live);
+      }
+      const mark = reviewing ? room.imprints?.[live.id] : undefined;
+      const p = mark ? { ...live, ...mark } : reviewing ? this.hideouts.get(live.id) ?? live : live;
       seen.add(p.id);
       let rig = this.players.get(p.id);
       if (!rig) {
@@ -1259,23 +1277,24 @@ export class GameWorld {
         setCharacterName(rig, p.name);
       }
       const ghost = isGhost(room, p.id);
-      const show = canSee(room, self, p) && !(opts.hideLocal && p.id === myId);
+      const show = (!reviewing || !room.hunterIds.includes(p.id)) && canSee(room, self, p) && !(opts.hideLocal && p.id === myId);
       rig.group.visible = show;
       applyPaint(rig, p.fill || WHITE, p.blobs || []);
       applyFinish(rig, p.roughness ?? 0.7);
       applyBodySize(rig, effectiveBodySize(room, p.bodySize));
       if (rig.pose !== p.pose) applyPose(rig, p.pose);
-      rig.visor.visible = isHunter(room, p.id) && room.phase !== "lobby" && !ghost;
+      rig.visor.visible = !reviewing && isHunter(room, p.id) && room.phase !== "lobby" && !ghost;
       setNameVisible(
         rig,
         ghost || p.id === myId || room.phase !== "hunt" || isHunter(room, p.id),
       );
       setGhostLook(rig, ghost);
-      const x = p.id === myId ? this.localX : p.x;
-      const y = p.id === myId ? this.localY : p.y;
-      const z = p.id === myId ? this.localZ : p.z;
+      const local = !reviewing && p.id === myId;
+      const x = local ? this.localX : p.x;
+      const y = local ? this.localY : p.y;
+      const z = local ? this.localZ : p.z;
       const yaw =
-        p.id === myId
+        local
           ? this.watch
             ? this.bodyYaw
             : this.cling
@@ -1287,7 +1306,7 @@ export class GameWorld {
       // A clinging pose is a surface contact state. Interpolating its network
       // position leaves a visible gap while the remote proxy catches up to the
       // wall, so snap it when the pose arrives instead of smoothing it.
-      if (p.id === myId || p.pose === "stick") {
+      if (reviewing || local || p.pose === "stick") {
         rig.group.position.set(x, y, z);
         rig.group.rotation.y = yaw;
       } else {
@@ -1335,38 +1354,25 @@ export class GameWorld {
       const moving =
         (p.id === myId && !!opts.localMoving) ||
         Math.hypot(rig.group.position.x - prevX, rig.group.position.z - prevZ) > 0.012;
-      const hunterIsSearching =
-        room.phase === "hunt" &&
-        !!self &&
-        isHunter(room, self.id) &&
-        p.id !== myId &&
-        !isHunter(room, p.id) &&
-        hiderAlive(room, p.id);
-      const selfX = self?.id === myId ? this.localX : self?.x ?? 0;
-      const selfZ = self?.id === myId ? this.localZ : self?.z ?? 0;
-      const distance = Math.hypot(x - selfX, z - selfZ);
-      const visibility = hunterIsSearching ? hunterVisibility(p.camoScore, distance, p.pose, moving, lightLevelAt(this.map, x, z)) : 1;
-      this.playerVisibility.set(p.id, visibility);
-      setCamouflageLook(rig, visibility);
       if (p.shootSeq > rig.shootSeq) {
         rig.shootSeq = p.shootSeq;
         if (p.id !== myId) this.playShot(p.id, false);
       }
       const caughtT =
-        room.lastTag && room.lastTag.id === p.id ? 1 - (now - room.lastTag.at) / KILL_FX_MS : 0;
+        !reviewing && !isSearchRace(room) && room.lastTag && room.lastTag.id === p.id ? 1 - (now - room.lastTag.at) / KILL_FX_MS : 0;
       animateCharacter(rig, {
         moving,
         ghost,
         caughtT,
         dt,
-        hunter: isHunter(room, p.id) && room.phase !== "lobby",
+        hunter: !reviewing && isHunter(room, p.id) && room.phase !== "lobby",
         airborne: y > 0.08 && p.pose !== "stick",
         reducedMotion: this.reducedMotion,
       });
     }
     if (room.lastTag && room.lastTag.at !== this.seenTagAt) {
       this.seenTagAt = room.lastTag.at;
-      const vic = snaps.find((p) => p.id === room.lastTag!.id);
+      const vic = !isSearchRace(room) && snaps.find((p) => p.id === room.lastTag!.id);
       if (vic) {
         const vx = vic.id === myId ? this.localX : vic.x;
         const vy = vic.id === myId ? this.localY : vic.y;
@@ -1382,13 +1388,45 @@ export class GameWorld {
         this.scene.remove(rig.group);
         disposeObject(rig.group);
         this.players.delete(id);
-        this.playerVisibility.delete(id);
         this.remoteStuckSince.delete(id);
       }
     }
   }
 
+  // Pick a clear eye-level view once per hideout, including under low ceilings.
+  private frameHideout(id: string, rig: CharacterRig) {
+    const key = [id, rig.pose, ...rig.group.position.toArray()].join(":");
+    if (key === this.reviewKey) return;
+    this.reviewKey = key;
+    this.fpGun.visible = false;
+    const center = rig.parts.torso.mesh.getWorldPosition(new THREE.Vector3());
+    let best = -1;
+    for (let i = 0; i < 12; i++) {
+      const a = i * Math.PI / 6 + rig.group.rotation.y;
+      const dir = new THREE.Vector3(Math.sin(a), 0.24, Math.cos(a)).normalize();
+      this.camRay.set(center, dir);
+      this.camRay.near = 0.02;
+      this.camRay.far = 3.6;
+      const hit = this.camRay.intersectObjects(this.camBlockers, false)[0];
+      const distance = hit ? Math.max(0.2, hit.distance - 0.18) : 3.6;
+      if (distance > best) {
+        best = distance;
+        this.camera.position.copy(center).addScaledVector(dir, distance);
+      }
+    }
+    this.camera.up.set(0, 1, 0);
+    this.camera.lookAt(center);
+    this.camera.fov = 62;
+    this.camera.updateProjectionMatrix();
+  }
+
   updateCamera(opts: { paintOpen: boolean; hunterHide: boolean; fps?: boolean; moving?: boolean }) {
+    const focus = this.reviewId && this.players.get(this.reviewId);
+    if (focus) {
+      this.frameHideout(this.reviewId, focus);
+      return;
+    }
+    this.reviewKey = "";
     if (this.watch) {
       this.fpGun.visible = false;
       this.camera.up.set(0, 1, 0);
@@ -1401,7 +1439,11 @@ export class GameWorld {
       this.camera.updateProjectionMatrix();
       return;
     }
-    this.euler.set(this.pitch, this.yaw, 0, "YXZ");
+    if (!opts.paintOpen) {
+      this.paintAngle = 0;
+      this.paintPreview = false;
+    }
+    this.euler.set(opts.paintOpen ? -0.09 : this.pitch, this.yaw + this.paintAngle, 0, "YXZ");
     this.camera.quaternion.setFromEuler(this.euler);
     if (opts.hunterHide) {
       this.fpGun.visible = false;
@@ -1438,8 +1480,11 @@ export class GameWorld {
     }
     this.fpGun.visible = false;
     this.camera.fov = 70;
-    const want = opts.paintOpen ? 2.4 : 4.0;
+    const want = opts.paintOpen ? (this.paintPreview ? 5 : 2.4) : 4.0;
     this.camEye.set(this.localX, (this.crouching ? 1.05 : 1.48) * BODY_SCALE[this.bodySize].y + this.localY, this.localZ);
+    if (opts.paintOpen) {
+      this.camEye.y = this.localY + (this.paintPreview ? 1.13 : 0.9) * BODY_SCALE[this.bodySize].y;
+    }
     this.camEye.y = Math.min(this.camEye.y, this.map.ceiling - 0.3);
     this.camPos.copy(this.camEye).addScaledVector(this.forward, -want);
     this.camPos.y = Math.max(0.55, this.camPos.y);
@@ -1707,10 +1752,12 @@ export class GameWorld {
 
   /** Whether the local body can take `pose` here without its collision footprint entering a solid. */
   poseFits(pose: Pose) {
-    const head = this.localY + poseHeight(pose);
+    const scale = BODY_SCALE[this.bodySize];
+    const head = this.localY + poseHeight(pose) * scale.y;
     return (
-      !blockedByBoxes(this.localX, this.localZ, poseRadius(pose), this.colliders, this.localY, head) &&
-      !probesBlocked(pose, this.localX, this.localZ, this.yaw, this.colliders, this.localY, head)
+      head <= ceilingAt(this.map, this.localX, this.localZ) + 0.01 &&
+      !blockedByBoxes(this.localX, this.localZ, poseRadius(pose) * scale.xz, this.colliders, this.localY, head) &&
+      !probesBlocked(pose, this.localX, this.localZ, this.yaw, this.colliders, this.localY, head, scale.xz)
     );
   }
 
@@ -1819,83 +1866,43 @@ export class GameWorld {
     return extendPaint(rig, blobs, hit.uv.x, hit.uv.y, brush / 220, color, part, dragging);
   }
 
-  aimPlayer(
-    myId: string,
-    clientX?: number,
-    clientY?: number,
-  ): { id: string; dist: number } | null {
-    const meshes: THREE.Object3D[] = [];
+  aimPlayer(room: RoomState, myId: string, clientX?: number, clientY?: number): string {
+    const meshes: THREE.Mesh[] = [];
     for (const [id, rig] of this.players) {
-      if (id === myId || !rig.group.visible) continue;
-      if ((this.playerVisibility.get(id) ?? 1) < 0.42) continue;
-      meshes.push(rig.body);
+      if (id === myId || id === "copy:" + myId || !rig.group.visible || !hiderAlive(room, id)) continue;
+      for (const part of Object.values(rig.parts)) meshes.push(part.mesh);
     }
-    const pick = (nx: number, ny: number) => {
-      this.pointer.set(nx, ny);
-      this.raycaster.setFromCamera(this.pointer, this.camera);
-      const hit = this.raycaster.intersectObjects(meshes, true)[0];
-      if (!hit) return null;
-      const id = (hit.object.userData.playerId as string | undefined) ?? undefined;
-      if (!id || id === myId) return null;
-      if (!this.hasLineOfSight(myId, id)) return null;
-      return { id, dist: hit.distance };
-    };
+    if (clientX !== undefined && clientY !== undefined) this.setPointer(clientX, clientY);
+    else this.pointer.set(0, 0);
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const hit = this.raycaster.intersectObjects(meshes, false)[0];
+    if (!hit || this.raycaster.intersectObjects(this.camBlockers, false)[0]?.distance < hit.distance) return "";
+    const hunter = this.players.get(myId);
+    if (!hunter || !this.clearTo(hunter, hit.point)) return "";
+    return hit.object.userData.playerId;
+  }
 
-    if (clientX !== undefined && clientY !== undefined) {
-      this.setPointer(clientX, clientY);
-      const clicked = pick(this.pointer.x, this.pointer.y);
-      if (clicked) return clicked;
-    }
-    const centered = pick(0, 0);
-    if (centered) return centered;
-
-    this.camera.getWorldDirection(this.forward);
-    let best: { id: string; dist: number } | null = null;
-    let bestDot = 0.88;
-    for (const [id, rig] of this.players) {
-      if (id === myId || !rig.group.visible) continue;
-      if ((this.playerVisibility.get(id) ?? 1) < 0.42) continue;
-      if (!this.hasLineOfSight(myId, id)) continue;
-      const dx = rig.group.position.x - this.camera.position.x;
-      const dy = rig.group.position.y + 1.05 - this.camera.position.y;
-      const dz = rig.group.position.z - this.camera.position.z;
-      const dist = Math.hypot(dx, dy, dz);
-      if (dist < 0.35 || dist > 9.5) continue;
-      const inv = 1 / dist;
-      const dot = this.forward.x * dx * inv + this.forward.y * dy * inv + this.forward.z * dz * inv;
-      if (dot > bestDot) {
-        bestDot = dot;
-        best = { id, dist };
-      }
-    }
-    return best;
+  private clearTo(hunter: CharacterRig, point: THREE.Vector3) {
+    const origin = hunter.group.position.clone();
+    origin.y += (hunter.pose === "crouch" ? 1.08 : 1.58) * BODY_SCALE[hunter.bodySize].y;
+    const delta = point.clone().sub(origin);
+    const distance = delta.length();
+    if (distance < 0.05) return true;
+    this.sightRay.set(origin, delta.normalize());
+    this.sightRay.near = 0.01;
+    this.sightRay.far = distance - 0.02;
+    return !this.sightRay.intersectObjects(this.camBlockers, false).length;
   }
 
   hasLineOfSight(hunterId: string, targetId: string) {
     const hunter = this.players.get(hunterId);
     const target = this.players.get(targetId);
     if (!hunter || !target) return false;
-    const origin = new THREE.Vector3(
-      hunter.group.position.x,
-      hunter.group.position.y + 1.35,
-      hunter.group.position.z,
-    );
-    const targetPoint = new THREE.Vector3(
-      target.group.position.x,
-      target.group.position.y + 1.05,
-      target.group.position.z,
-    );
-    const delta = targetPoint.sub(origin);
-    const distance = delta.length();
-    if (distance < 0.01) return true;
-    delta.normalize();
-    this.raycaster.set(origin, delta);
-    this.raycaster.near = 0.05;
-    this.raycaster.far = Math.max(0.05, distance - 0.16);
-    const blocker = this.raycaster
-      .intersectObjects(this.camBlockers, false)
-      .find((hit) => hit.distance < distance - 0.16);
-    return !blocker;
+    const point = new THREE.Vector3();
+    for (const part of Object.values(target.parts)) {
+      if (this.clearTo(hunter, part.mesh.getWorldPosition(point))) return true;
+    }
+    return false;
   }
 
   private setPointer(clientX: number, clientY: number) {
@@ -2276,6 +2283,8 @@ function cloneStaticModel(template: THREE.Group) {
 function canSee(room: RoomState, self: PlayerSnap | undefined, other: PlayerSnap) {
   if (!self) return true;
   if (other.id === self.id) return true;
+  if (other.id === "copy:" + self.id) return !isSearchRace(room);
+  if (isSearchRace(room) && room.phase === "hide") return false;
   if (room.phase === "lobby" || room.phase === "reveal" || room.phase === "result") return true;
   if (isGhost(room, other.id)) return true;
   if (isHunter(room, self.id) || !hiderAlive(room, self.id)) return true;
