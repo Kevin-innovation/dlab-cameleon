@@ -7,6 +7,9 @@ import { getMap, MAPS } from "@/lib/maps";
 import type { Session } from "@/lib/session";
 import { MODE_NAMES, BODY_SCALE, type BodySize, type PlayerSnap, type RoomState } from "@/lib/types";
 
+/** Default search time on large maps (over 3000 m², the gallery). */
+const LARGE_MAP_HUNT_SEC = 150;
+
 const BODY_SIZES: { id: BodySize; label: string; hint: string }[] = [
   { id: "petit", label: "쁘띠", hint: "절반 크기 · 느림 · 점수 60%" },
   { id: "normal", label: "보통", hint: "기본" },
@@ -210,7 +213,8 @@ export const Lobby = memo(function Lobby({
                 type="button"
                 disabled={!host}
                 aria-pressed={room.mapId === m.id}
-                onClick={() => session.patchRoom({ mapId: m.id })}
+                // The large gallery needs a longer search; bump the hunt only if it is shorter.
+                onClick={() => session.patchRoom(m.w * m.d > 3000 && room.huntTime < LARGE_MAP_HUNT_SEC ? { mapId: m.id, huntTime: LARGE_MAP_HUNT_SEC } : { mapId: m.id })}
                 title={m.blurb}
                 className={`min-h-8 min-w-0 rounded-lg font-display text-xs ${room.mapId === m.id ? "bg-lime text-black" : "bg-white/8"}`}
               >

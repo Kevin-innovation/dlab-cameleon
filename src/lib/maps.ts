@@ -524,6 +524,113 @@ const laundry: GameMap = {
   ],
 };
 
+const GALLERY_WHITE = { color: "#ece8de", pattern: "wallpaper" as Pattern, colors: ["#ece8de", "#ddd7c9"], thickness: 0.34 };
+const GALLERY_TEAL = { color: "#2f5d62", pattern: "wallpaper" as Pattern, colors: ["#2f5d62", "#264d52"], thickness: 0.34 };
+const GALLERY_RED = { color: "#7d2e2e", pattern: "wallpaper" as Pattern, colors: ["#7d2e2e", "#692525"], thickness: 0.34 };
+const STORE_WALL = { color: "#5d5a52", pattern: "bricks" as Pattern, colors: ["#5d5a52", "#4b4943"], thickness: 0.34 };
+
+/**
+ * 한밤의 미술관(72×56m): 탁 트인 중앙 홀(천장 5.5m)을 반개방 전시실 셋(조각·현대미술·기념품)과
+ * 좁고 어두운 구역 둘(수장고·복원 작업실)이 둘러싼다. 0.9m 좌대·상자형 설치작품이 많아
+ * 큐브 체형이 섞이기 좋고, 액자·체커·줄무늬 표면이 무늬 복사를 쓸 맛 나게 한다.
+ */
+const gallery: GameMap = {
+  id: "gallery",
+  name: "한밤의 미술관",
+  blurb: "넓은 중앙 홀에서 좌대와 설치작품 사이에 섞여 보세요. 수장고는 어둡습니다.",
+  difficulty: "보통",
+  kind: "indoor",
+  lighting: "fluorescent",
+  ceilingStyle: "plaster",
+  w: 72,
+  d: 56,
+  // One height for every room: a taller room's wall would own the shared plane and close
+  // the neighbours' openings (see mergeWallLines).
+  ceiling: 5.5,
+  fog: "#1d1f24",
+  floor: "#d9d3c5",
+  floorPattern: "tiles",
+  rooms: [
+    {
+      id: "hall",
+      x: 20, z: 0, w: 32, d: 38,
+      wall: GALLERY_WHITE,
+      light: 0.9,
+      openings: [
+        { kind: "gap", side: "w", at: 6, width: 4 },
+        { kind: "gap", side: "w", at: 17, width: 4 },
+        { kind: "door", side: "w", at: 31, width: 1.8 },
+        { kind: "gap", side: "e", at: 6, width: 4 },
+        { kind: "gap", side: "e", at: 17, width: 4 },
+        { kind: "arch", side: "e", at: 31, width: 3 },
+        { kind: "gap", side: "s", at: 16, width: 6 },
+      ],
+      ceiling: { style: "plaster", color: "#f1eee6", fixtures: [{ x: 28, z: 10, kind: "pendant" }, { x: 44, z: 10, kind: "pendant" }, { x: 36, z: 30, kind: "pendant" }] },
+    },
+    {
+      id: "sculpture",
+      x: 0, z: 0, w: 20, d: 24,
+      wall: GALLERY_TEAL,
+      light: 0.6,
+      openings: [{ kind: "door", side: "s", at: 10, width: 1.8 }],
+      ceiling: { style: "plaster", color: "#e6e3da", fixtures: [{ x: 10, z: 12, kind: "spot" }] },
+    },
+    {
+      id: "modern",
+      x: 52, z: 0, w: 20, d: 24,
+      wall: GALLERY_WHITE,
+      light: 0.65,
+      openings: [{ kind: "arch", side: "s", at: 10, width: 3 }],
+      ceiling: { style: "plaster", color: "#f1eee6", fixtures: [{ x: 62, z: 12, kind: "spot" }] },
+    },
+    {
+      id: "storage",
+      x: 0, z: 24, w: 20, d: 14,
+      wall: STORE_WALL,
+      light: 0.35,
+      openings: [{ kind: "door", side: "s", at: 10, width: 1.8 }],
+      ceiling: { style: "concrete", color: "#7a786f", fixtures: [{ x: 10, z: 31, kind: "fluorescent", on: false }] },
+    },
+    {
+      id: "shop",
+      x: 52, z: 24, w: 20, d: 14,
+      wall: GALLERY_RED,
+      light: 0.7,
+      openings: [{ kind: "arch", side: "s", at: 10, width: 3 }],
+      ceiling: { style: "plaster", color: "#efe6dc" },
+    },
+    {
+      id: "restoration",
+      x: 0, z: 38, w: 28, d: 18,
+      wall: STORE_WALL,
+      light: 0.3,
+      openings: [{ kind: "door", side: "e", at: 9, width: 1.8 }],
+      ceiling: { style: "beams", color: "#4a4238", fixtures: [{ x: 14, z: 47, kind: "spot" }] },
+    },
+    {
+      id: "lobby",
+      x: 28, z: 38, w: 44, d: 18,
+      wall: GALLERY_WHITE,
+      light: 0.8,
+      ceiling: { style: "plaster", color: "#f1eee6", fixtures: [{ x: 50, z: 47, kind: "pendant" }] },
+    },
+  ],
+  doors: [],
+  gather: { x: 50, z: 46 },
+  hunterSpawns: [{ x: 50, z: 50 }, { x: 47, z: 50 }, { x: 53, z: 50 }],
+  spawns: [
+    { x: 24, z: 4 },
+    { x: 48, z: 4 },
+    { x: 24, z: 34 },
+    { x: 48, z: 34 },
+    { x: 30, z: 20 },
+    { x: 43, z: 21 },
+    { x: 10, z: 7 },
+    { x: 65, z: 11 },
+  ],
+  boxes: [],
+};
+
 function clearSpawns(map: GameMap): GameMap {
   const cols = [...mapColliders(map), ...(map.doors ?? []).flatMap((d) => doorColliders(d))];
   const bounds = { w: map.w, d: map.d };
@@ -555,6 +662,77 @@ const barrel = (x: number, z: number, color = "#b03a2e", size = 1.3): BoxDef =>
  */
 function extraCover(map: GameMap): BoxDef[] {
   if (map.id === "west-wing") return extraCover(backrooms).filter((b) => b.x < 20);
+  if (map.id === "gallery") {
+    /** 0.9m plinth, the same size as the cube body, optionally with a bust on top. */
+    const plinth = (x: number, z: number, color = "#e8e4da", bust = true): BoxDef[] => [
+      B(x, z, 0.9, 0.9, color, { h: 0.9, collide: true }),
+      ...(bust ? [B(x + 0.2, z + 0.2, 0.5, 0.5, "#9aa0a6", { y: 0.9, h: 0.6, shape: "sphere" as const, collide: false })] : []),
+    ];
+    const bench = (x: number, z: number) => B(x, z, 2.4, 0.6, "#5a4632", { h: 0.45, collide: true, pattern: "wood" });
+    /** Wall art: thin, non-colliding canvas with a bold pattern. */
+    const art = (x: number, z: number, w: number, d: number, pattern: Pattern, colors: string[], h = 1.6) =>
+      B(x, z, w, d, colors[0], { y: 1, h, collide: false, pattern, colors });
+    /** Free-standing display wall, hung on both sides. */
+    const panel = (x: number, z: number, w: number, d: number, pattern: Pattern, colors: string[]) =>
+      B(x, z, w, d, colors[0], { h: 2.6, collide: true, pattern, colors });
+    /** 2×2 installation of patterned 0.9m cubes: a cube body hides as the fifth. */
+    const cubes = (x: number, z: number, looks: [Pattern, string[]][]) =>
+      looks.map(([pattern, colors], i) => B(x + (i % 2) * 0.95, z + Math.floor(i / 2) * 0.95, 0.9, 0.9, colors[0], { h: 0.9, collide: true, pattern, colors }));
+    const crate = (x: number, z: number, size = 1.2, h = 1) => B(x, z, size, size, "#6b5536", { h, collide: true, pattern: "wood" });
+    // Free-standing aisle racks (not wall furniture): boxed artworks on steel shelving.
+    const rack = (x: number, z: number) => B(x, z, 4, 0.6, "#6e6a60", { h: 2.2, collide: true, pattern: "books", colors: ["#6e6a60", "#8a6a44"] });
+    const showcase = (x: number, z: number) => B(x, z, 1.6, 0.8, "#efece4", { h: 1, collide: true, pattern: "dots", colors: ["#efece4", "#c8c2b4"] });
+    const plant = (x: number, z: number) =>
+      B(x, z, 1.3, 1.3, "#2c6e4a", { h: 1.5, collide: true, prop: "plant", pattern: "leaves", colors: ["#2c6e4a", "#1e4d32"] });
+    const CHECK: [Pattern, string[]] = ["check", ["#1f1f1f", "#f2efe6"]];
+    const STRIPE: [Pattern, string[]] = ["stripes", ["#d9443a", "#f2efe6"]];
+    const DOTS: [Pattern, string[]] = ["dots", ["#2f6fb3", "#f2c94c"]];
+    const TILE: [Pattern, string[]] = ["tiles", ["#e9c46a", "#d4a73f"]];
+    return [
+      // 중앙 홀: 큰 조형물 받침, 벤치, 좌대, 양면 전시벽, 북쪽 벽의 대형 액자
+      B(33, 16, 6, 6, "#cfc8b8", { h: 0.06, collide: false, pattern: "tiles", colors: ["#cfc8b8", "#bdb5a3"] }),
+      B(34.5, 17.5, 3, 3, "#8a8f96", { h: 4.2, collide: true, shape: "cylinder" }),
+      bench(24, 10), bench(24, 26), bench(45, 10), bench(45, 26),
+      ...plinth(27, 5), ...plinth(42, 5), ...plinth(28, 30), ...plinth(42, 30), ...plinth(37, 33, "#2b2b2b"), ...plinth(26, 17), ...plinth(47, 17, "#2b2b2b"),
+      panel(29, 8, 4, 0.3, ...CHECK), panel(39, 27, 4, 0.3, ...STRIPE),
+      art(23, 0.2, 3, 0.06, ...DOTS, 2), art(30, 0.2, 3, 0.06, ...CHECK, 2), art(40, 0.2, 3, 0.06, ...STRIPE, 2), art(46, 0.2, 3, 0.06, ...TILE, 2),
+      // 조각 전시실: 좌대 줄과 칸막이, 서쪽 벽 액자
+      ...plinth(3, 3), ...plinth(7, 3, "#2b2b2b"), ...plinth(11, 3), ...plinth(15, 3, "#2b2b2b"),
+      ...plinth(3, 12), ...plinth(15, 12), ...plinth(5, 18, "#2b2b2b"), ...plinth(13, 19),
+      panel(9.4, 12, 0.3, 5, "wallpaper", ["#2f5d62", "#264d52"]),
+      bench(7, 21.6),
+      art(0.2, 4, 0.06, 2.4, ...STRIPE), art(0.2, 11, 0.06, 2.4, ...CHECK), art(0.2, 18, 0.06, 2.4, ...DOTS),
+      // 현대미술관: 무늬 큐브 설치작품과 낙서 칸막이, 동쪽 벽 액자
+      ...cubes(55, 3, [CHECK, STRIPE, DOTS, TILE]),
+      ...cubes(66, 3, [DOTS, CHECK, TILE, STRIPE]),
+      ...cubes(59, 13, [STRIPE, TILE, CHECK, DOTS]),
+      ...cubes(55, 19, [TILE, DOTS, STRIPE, CHECK]),
+      ...cubes(67, 18, [CHECK, CHECK, STRIPE, STRIPE]),
+      panel(62, 6, 0.3, 5, "graffiti", ["#3c3f44", "#e74c3c", "#f1c40f", "#3498db"]),
+      art(71.74, 6, 0.06, 3, ...TILE), art(71.74, 14, 0.06, 3, ...DOTS),
+      // 수장고(어둠): 선반 두 줄, 남쪽의 포장 상자
+      rack(2, 27), rack(7, 27), rack(13, 27),
+      rack(2, 31.5), rack(7, 31.5), rack(13, 31.5),
+      crate(2, 35.4), crate(3.4, 35.6, 1, 0.8), crate(14, 35.4), crate(16.3, 35.5, 1, 1.3), crate(5.6, 35.6, 0.9, 0.9),
+      // 기념품 가게: 진열대·진열장·계산대
+      B(55, 27, 2.4, 1.2, "#c9b28f", { h: 0.9, collide: true, pattern: "dots", colors: ["#c9b28f", "#7d2e2e"] }),
+      B(65.5, 27, 2.4, 1.2, "#c9b28f", { h: 0.9, collide: true, pattern: "stripes", colors: ["#c9b28f", "#7d2e2e"] }),
+      showcase(55.5, 32), showcase(60, 32.5), showcase(66, 32),
+      B(68, 35.6, 3, 0.8, "#4a3626", { h: 1.05, collide: true, pattern: "wood" }),
+      // 복원 작업실(어둠): 작업대, 캔버스 더미, 상자
+      B(3, 45.5, 4, 1.2, "#6b5536", { h: 0.9, collide: true, pattern: "wood" }),
+      B(12, 45.5, 4, 1.2, "#6b5536", { h: 0.9, collide: true, pattern: "wood" }),
+      B(19, 40.4, 0.3, 1.8, "#d9d3c5", { h: 1.4, collide: true, pattern: "stripes", colors: ["#d9d3c5", "#8a6a44"] }),
+      B(20, 40.4, 0.3, 1.8, "#e9c46a", { h: 1.2, collide: true, pattern: "check", colors: ["#e9c46a", "#3a3a3a"] }),
+      crate(2, 40.5), crate(3.5, 40.8, 1, 0.8), crate(6, 52.5, 1.4, 1.2), crate(10, 53, 1, 1), crate(22, 50.5, 1.2, 1.4), crate(24.4, 52.2, 1, 0.9),
+      ...plinth(16, 52, "#3a3a3a", false), ...plinth(17.2, 52, "#3a3a3a", false),
+      // 로비: 매표소, 벤치, 안내판, 화분
+      B(34, 51.5, 6, 1, "#4a3626", { h: 1.1, collide: true, pattern: "wood" }),
+      bench(32, 43), bench(60, 44),
+      panel(57, 49, 3, 0.3, ...CHECK),
+      plant(29, 53.5), plant(69.5, 40), plant(69.5, 53.5),
+    ];
+  }
   if (map.id === "backrooms") {
     const sofa = (x: number, z: number, color = "#8c7742") =>
       B(x, z, 3.4, 1.25, color, { h: 0.95, collide: true, prop: "sofa", collider: { w: 3.2, d: 1.12 } });
@@ -972,7 +1150,7 @@ function withRooms(map: GameMap): GameMap {
 }
 
 /** Every map is authored as rooms at its final size; cover is validated on top of the built walls. */
-export const MAPS: GameMap[] = [mansion, farm, sewer, backrooms, westWing, laundry].map((m) => clearSpawns(withExtraCover(withRooms(m))));
+export const MAPS: GameMap[] = [mansion, farm, sewer, backrooms, westWing, laundry, gallery].map((m) => clearSpawns(withExtraCover(withRooms(m))));
 
 export const DOOR_OPEN_ANGLE = 1.84;
 
