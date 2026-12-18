@@ -390,6 +390,8 @@ export function GameView({
       if (typing(e)) return;
       if (mobilePortraitRef.current) return;
       const k = normalizeKey(e);
+      // In the lobby, and inside its side panels, Tab moves keyboard focus between controls.
+      if (k === "tab" && (session.getRoom().phase === "lobby" || (e.target as HTMLElement | null)?.closest?.(".lobby-panel, .room-social-shell"))) return;
       if (down) {
         if (["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright", " ", "tab"].includes(k)) {
           e.preventDefault();

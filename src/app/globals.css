@@ -22,6 +22,24 @@
   --font-display: var(--font-ui);
 }
 
+/* Lobby type scale: four steps only (title, section label, body, meta). */
+@theme {
+  --text-lb-title: 20px;
+  --text-lb-title--line-height: 1.25;
+  --text-lb-title--font-weight: 800;
+  --text-lb-title--letter-spacing: -0.01em;
+  --text-lb-label: 12px;
+  --text-lb-label--line-height: 1.3;
+  --text-lb-label--font-weight: 700;
+  --text-lb-label--letter-spacing: 0.06em;
+  --text-lb-body: 14px;
+  --text-lb-body--line-height: 1.35;
+  --text-lb-body--font-weight: 500;
+  --text-lb-meta: 12px;
+  --text-lb-meta--line-height: 1.35;
+  --text-lb-meta--font-weight: 400;
+}
+
 html,
 body {
   background: var(--moss);
@@ -206,6 +224,29 @@ label:has(> select:focus-visible) {
 
 .lobby-panel button {
   white-space: nowrap;
+}
+
+/* One interaction rule for every lobby control (and the social panel). */
+:is(.lobby-panel, .room-social-shell) :is(button, select, input, summary):focus-visible {
+  outline: 2px solid var(--lime);
+  outline-offset: 2px;
+}
+
+:is(.lobby-panel, .room-social-shell) :is(button, select, input):disabled {
+  cursor: not-allowed;
+}
+
+.lobby-panel summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.lobby-panel summary::-webkit-details-marker {
+  display: none;
+}
+
+.lobby-panel details[open] .lobby-chevron {
+  transform: rotate(90deg);
 }
 
 @media (max-height: 780px) {
