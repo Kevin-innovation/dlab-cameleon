@@ -166,7 +166,7 @@ describe("patchRoom", () => {
     expect(lobby.mapId).toBe("farm");
     expect(lobby.hunterCount).toBe(2);
     const hunting = patchRoom(huntRoom(), { mapId: "farm" });
-    expect(hunting.mapId).toBe("mansion");
+    expect(hunting.mapId).toBe("gallery");
   });
 });
 
