@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { WHITE } from "../config";
 import { PART_BASE, POSE_SHAPES } from "../poses";
 import { brushScale, expandMirror, PAINT_GRID, readUndercoat } from "../camouflage";
@@ -218,7 +219,7 @@ export function createCharacter(name: string, playerId: string): CharacterRig {
   const group = new THREE.Group();
   const body = new THREE.Group();
 
-  const torsoGeo = { human: new THREE.CapsuleGeometry(0.22, 0.55, 6, 12), cube: new THREE.BoxGeometry(0.9, 0.9, 0.9) };
+  const torsoGeo = { human: new THREE.CapsuleGeometry(0.22, 0.55, 6, 12), cube: new RoundedBoxGeometry(0.9, 0.9, 0.9, 2, CUBE_CORNER) };
   const torso = makePart("torso", torsoGeo.human, playerId);
   torso.mesh.position.y = 1.0;
   const head = makePart("head", new THREE.SphereGeometry(0.2, 16, 12), playerId);
@@ -324,6 +325,9 @@ let glossEnv: THREE.Texture | null = null;
  * The shared reflection map. Assigned per material, not as scene.environment: three.js lets the
  * scene's environmentIntensity override every material's own intensity, so matte could not opt out.
  */
+/** Same corner as the map's rounded prop boxes (world.ts), so a cube body sits among them unnoticed. */
+const CUBE_CORNER = 0.08;
+
 export function setGlossEnv(texture: THREE.Texture | null) {
   glossEnv = texture;
 }
