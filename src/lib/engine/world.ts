@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { FOOTPRINT_EVERY_MS, FOOTPRINT_FADE_MS, GRAVITY, JUMP_SPEED, LOOK_SENS, PAINT_SPEED, PLAYER_SPEED, RUN_SPEED, SNEAK_SPEED, WHITE } from "../config";
 import { BOX_COLLIDE_OUTSET, DOOR_OPEN_ANGLE, doorColliders, getMap, mapColliders } from "../maps";
 import type { BodyPart, BoxDef, Collider, DoorDef, GameMap, PaintBlob, PlayerSnap, Pose, PropKind, RoomState } from "../types";
@@ -37,6 +38,8 @@ import {
   setNameVisible,
   uvPaint,
   type CharacterRig,
+  applyGloss,
+  setGlossEnv,
 } from "./character";
 import { makePatternCanvas, rgbToHex } from "./textures";
 
@@ -109,6 +112,12 @@ export class GameWorld {
     maxA: number;
     maxY: number;
     box: Collider;
+    /** Rendered triangles around the clung prop (world xyz), so the body hugs curves, not the collider box. */
+    tris: Float32Array;
+    /** Position along the rail (z for an x-facing surface, else x). */
+    a: number;
+    /** Facing of the body: the rendered surface normal where it touches. */
+    yaw: number;
   } | null = null;
   /** Local player's body size; scales collision radius, height and camera eye height. */
   bodySize: BodySize = "normal";
@@ -121,6 +130,8 @@ export class GameWorld {
   reviewId = "";
   /** Space attached us to the wall; ignore it for detaching until released. */
   private clingSpaceLatch = false;
+  private probeRay = new THREE.Ray();
+  private envTexture: THREE.Texture;
   /** Last position verified free of colliders; used to undo a push-through. */
   private lastFreeX = 4;
   private lastFreeZ = 4;
@@ -229,6 +240,12 @@ export class GameWorld {
     this.qualityStep = this.lowSpec ? QUALITY_STEPS.length - 1 : 0;
 
     this.scene = new THREE.Scene();
+    // A studio reflection so gloss vs matte (the finish players match) reads on screen. Only glossy
+    // materials take it (applyGloss): a uniform env fill would lift the dark rooms hiders rely on.
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    setGlossEnv(this.envTexture);
+    pmrem.dispose();
     this.camera = new THREE.PerspectiveCamera(70, 1, 0.08, 700);
     this.camera.rotation.order = "YXZ";
     const view = createViewGun();
@@ -490,6 +507,7 @@ export class GameWorld {
     }
     this.baseColliders = mapColliders(map);
     this.syncDoors({});
+    this.mapGroup.traverse(applyGloss);
   }
 
   private loadImageTexture(path: string, repeatX = 1, repeatY = 1) {
@@ -773,6 +791,7 @@ export class GameWorld {
       model.position.sub(lod.position);
       parent.add(lod);
       lod.addLevel(fallback, Math.max(10, Math.max(def.w, def.d) * 4.5));
+      model.traverse(applyGloss);
       parent.add(model);
       lod.addLevel(model, 0);
       this.removeMeshBlockers(fallback);
@@ -891,10 +910,11 @@ export class GameWorld {
     this.watch = true;
     this.camera.up.set(0, 1, 0);
     this.pitch = 0;
-    const nx = this.cling ? (this.cling.axis === "x" ? this.cling.sign : 0) : Math.sin(this.yaw);
-    const nz = this.cling ? (this.cling.axis === "z" ? this.cling.sign : 0) : Math.cos(this.yaw);
-    this.bodyYaw = this.cling ? Math.atan2(nx, nz) : this.yaw;
-    this.specYaw = this.cling ? Math.atan2(nx, nz) : this.yaw;
+    const faceYaw = this.cling ? this.cling.yaw : this.yaw;
+    const nx = Math.sin(faceYaw);
+    const nz = Math.cos(faceYaw);
+    this.bodyYaw = faceYaw;
+    this.specYaw = faceYaw;
     this.specPitch = 0;
     this.specX = this.localX + nx * 3.1;
     this.specZ = this.localZ + nz * 3.1;
@@ -940,7 +960,54 @@ export class GameWorld {
   exitCling() {
     const cling = this.cling;
     if (!cling) return;
-    this.detachFromWall(cling.axis === "x" ? cling.sign : 0, cling.axis === "z" ? cling.sign : 0);
+    this.detachFromWall(Math.sin(cling.yaw), Math.cos(cling.yaw));
+  }
+
+  /**
+   * Where the rendered surface is at rail position `a` for a body whose feet are at `feetY`:
+   * horizontal rays at shin, chest and head height; the most protruding hit wins, since that is
+   * the point the body rests on. Null when no part of the prop is within reach (past a curve's edge).
+   */
+  private clingProbe(a: number, feetY: number) {
+    const c = this.cling;
+    if (!c || !c.tris.length) return null;
+    const h = poseHeight("stick") * BODY_SCALE[this.bodySize].y;
+    let best: { out: number; nx: number; nz: number } | null = null;
+    for (const f of CLING_PROBE_HEIGHTS) {
+      const y = feetY + h * f;
+      const o = c.plane + c.sign * CLING_PROBE_START;
+      if (c.axis === "x") {
+        this.probeRay.origin.set(o, y, a);
+        this.probeRay.direction.set(-c.sign, 0, 0);
+      } else {
+        this.probeRay.origin.set(a, y, o);
+        this.probeRay.direction.set(0, 0, -c.sign);
+      }
+      const hit = castTris(c.tris, this.probeRay, CLING_PROBE_START + CLING_MAX_RECESS);
+      if (!hit) continue;
+      const out = CLING_PROBE_START - hit.dist;
+      if (!best || out > best.out) best = { out, nx: hit.nx, nz: hit.nz };
+    }
+    if (!best) return null;
+    // Face the outward side; a surface turned too far from the rail (a curve's flank) is not clingable.
+    const ax = c.axis === "x" ? c.sign : 0;
+    const az = c.axis === "z" ? c.sign : 0;
+    let { nx, nz } = best;
+    if (nx * ax + nz * az < 0) { nx = -nx; nz = -nz; }
+    const len = Math.hypot(nx, nz);
+    if (len < 1e-3 || (nx * ax + nz * az) / len < CLING_MAX_TURN_COS) return null;
+    return { out: best.out, nx: nx / len, nz: nz / len };
+  }
+
+  /** Puts the body on the probed surface point, `pad` out along its normal. */
+  private clingPlace(a: number, probe: { out: number; nx: number; nz: number } | null) {
+    const c = this.cling!;
+    const pad = clingPad();
+    const p = probe ?? { out: 0, nx: c.axis === "x" ? c.sign : 0, nz: c.axis === "z" ? c.sign : 0 };
+    const surface = c.plane + c.sign * p.out;
+    const x = c.axis === "x" ? surface + p.nx * pad : a + p.nx * pad;
+    const z = c.axis === "z" ? surface + p.nz * pad : a + p.nz * pad;
+    return { x, z, yaw: Math.atan2(p.nx, p.nz) };
   }
 
   tryCling(pose: Pose) {
@@ -960,7 +1027,6 @@ export class GameWorld {
     // Cling rails run along X or Z. A rotated prop's face is diagonal, so sliding
     // along an axis would walk the body into (or off) the surface; skip those.
     if (!isAxisAligned(box)) return false;
-    const pad = clingPad();
     if (Math.abs(hit.nx) >= Math.abs(hit.nz)) {
       const sign = hit.nx >= 0 ? 1 : -1;
       this.cling = {
@@ -971,9 +1037,10 @@ export class GameWorld {
         maxA: box.maxZ - 0.04,
         maxY: box.maxY,
         box,
+        tris: this.surfaceTris(box),
+        a: Math.max(box.minZ + 0.04, Math.min(box.maxZ - 0.04, this.localZ)),
+        yaw: 0,
       };
-      this.localX = this.cling.plane + sign * pad;
-      this.localZ = Math.max(this.cling.minA, Math.min(this.cling.maxA, this.localZ));
     } else {
       const sign = hit.nz >= 0 ? 1 : -1;
       this.cling = {
@@ -984,10 +1051,21 @@ export class GameWorld {
         maxA: box.maxX - 0.04,
         maxY: box.maxY,
         box,
+        tris: this.surfaceTris(box),
+        a: Math.max(box.minX + 0.04, Math.min(box.maxX - 0.04, this.localX)),
+        yaw: 0,
       };
-      this.localZ = this.cling.plane + sign * pad;
-      this.localX = Math.max(this.cling.minA, Math.min(this.cling.maxA, this.localX));
     }
+    const probe = this.clingProbe(this.cling.a, this.localY);
+    // Standing beside a curve's flank: the rendered surface is out of reach, so clinging would float.
+    if (!probe && this.cling.tris.length) {
+      this.cling = null;
+      return false;
+    }
+    const placed = this.clingPlace(this.cling.a, probe);
+    this.localX = placed.x;
+    this.localZ = placed.z;
+    this.cling.yaw = placed.yaw;
     const scale = BODY_SCALE[this.bodySize];
     const top = this.localY + poseHeight("stick") * scale.y;
     if (blockedByBoxes(this.localX, this.localZ, poseRadius("stick") * scale.xz,
@@ -997,7 +1075,7 @@ export class GameWorld {
       this.localZ = previousZ;
       return false;
     }
-    this.yaw = Math.atan2(this.cling.axis === "x" ? this.cling.sign : 0, this.cling.axis === "z" ? this.cling.sign : 0);
+    this.yaw = this.cling.yaw;
     this.vy = 0;
     this.pitch = Math.max(-0.6, Math.min(0.45, this.pitch));
     this.localY = Math.max(0, Math.min(this.localY, this.clingFeetMax(this.cling.maxY)));
@@ -1226,9 +1304,8 @@ export class GameWorld {
   private stepCling(dt: number, keys: Set<string>, r: number) {
     const cling = this.cling;
     if (!cling) return;
-    const nx = cling.axis === "x" ? cling.sign : 0;
-    const nz = cling.axis === "z" ? cling.sign : 0;
-    const pad = clingPad();
+    const nx = Math.sin(cling.yaw);
+    const nz = Math.cos(cling.yaw);
     // Original keys: E climbs, Q descends, Space lets go (W/S and Shift remain as aliases).
     const spaceHeld = keys.has(" ") || keys.has("space");
     if (!spaceHeld) this.clingSpaceLatch = false;
@@ -1249,40 +1326,59 @@ export class GameWorld {
       return;
     }
     const speed = (keys.has("shift") ? 2.4 : 5.2) * dt;
-    const rx = nz;
-    const rz = -nx;
+    // Rail direction: +a is "right" when facing out of the surface.
+    const railSign = cling.axis === "x" ? -cling.sign : cling.sign;
     // Moving along or up the wall must not push the body into a neighbouring
     // wall or prop; the clung box itself is excluded since we sit on its face.
     const others = this.colliders.filter((b) => !sameCollider(b, cling.box));
     const h = poseHeight("stick") * BODY_SCALE[this.bodySize].y;
-    let nextX = cling.axis === "x" ? cling.plane + cling.sign * pad : Math.max(cling.minA, Math.min(cling.maxA, this.localX + rx * along * speed));
-    let nextZ = cling.axis === "z" ? cling.plane + cling.sign * pad : Math.max(cling.minA, Math.min(cling.maxA, this.localZ + rz * along * speed));
-    // Box-only checks: on a perimeter wall the body legitimately sits inside the room-edge margin.
-    if (blockedByBoxes(nextX, nextZ, r, others, this.localY, this.localY + h)) {
-      nextX = this.localX;
-      nextZ = this.localZ;
+    // Slide along the rail only while the rendered surface is still there to rest on.
+    let nextA = Math.max(cling.minA, Math.min(cling.maxA, cling.a + railSign * along * speed));
+    let placed = { x: this.localX, z: this.localZ, yaw: cling.yaw };
+    if (along || climb) {
+      let probe = this.clingProbe(nextA, this.localY);
+      if (along && !probe && cling.tris.length) {
+        nextA = cling.a;
+        probe = this.clingProbe(nextA, this.localY);
+      }
+      placed = this.clingPlace(nextA, probe);
     }
+    // Box-only checks: on a perimeter wall the body legitimately sits inside the room-edge margin.
+    if (blockedByBoxes(placed.x, placed.z, r, others, this.localY, this.localY + h)) {
+      nextA = cling.a;
+      placed = { x: this.localX, z: this.localZ, yaw: cling.yaw };
+    }
+    const nextX = placed.x;
+    const nextZ = placed.z;
     let nextY = Math.max(0, Math.min(this.clingFeetMax(cling.maxY), this.localY + climb * speed));
+    // Climbing past the top of a tapering prop (a vase, a lamp) leaves nothing to hold on to.
+    if (climb > 0 && cling.tris.length && !this.clingProbe(nextA, nextY)) nextY = this.localY;
     if (climb > 0) {
       const overhead = headHit(nextX, nextZ, r, this.localY + h, nextY + h, others);
       if (overhead !== null) nextY = Math.max(0, overhead - h - 0.02);
     }
     this.localX = nextX;
     this.localZ = nextZ;
+    cling.a = nextA;
+    cling.yaw = placed.yaw;
     if (!blockedByBoxes(nextX, nextZ, r, others, nextY, nextY + h)) this.localY = nextY;
     this.vy = 0;
-    this.yaw = Math.atan2(nx, nz);
-    const m = edgeMargin(r);
+    this.yaw = cling.yaw;
     // Do not re-apply the room boundary clamp on the axis that is attached to
     // the rendered surface. That clamp was the source of the visible gap when
     // a player looked at a wall from the side.
-    if (cling.axis === "x") {
-      this.localZ = Math.max(m, Math.min(this.map.d - m, this.localZ));
-      this.localX = cling.plane + cling.sign * pad;
-    } else {
-      this.localX = Math.max(m, Math.min(this.map.w - m, this.localX));
-      this.localZ = cling.plane + cling.sign * pad;
-    }
+    const m = edgeMargin(r);
+    if (cling.axis === "x") this.localZ = Math.max(m, Math.min(this.map.d - m, this.localZ));
+    else this.localX = Math.max(m, Math.min(this.map.w - m, this.localX));
+  }
+
+  /** Rendered map triangles within reach of a clung collider (gathered once per attach). */
+  private surfaceTris(box: Collider) {
+    const region = new THREE.Box3(
+      new THREE.Vector3(box.minX - 0.6, box.minY - 0.1, box.minZ - 0.6),
+      new THREE.Vector3(box.maxX + 0.6, box.maxY + 0.1, box.maxZ + 0.6),
+    );
+    return collectTris(this.mapGroup, region);
   }
 
   syncPlayers(
@@ -1338,7 +1434,7 @@ export class GameWorld {
           ? this.watch
             ? this.bodyYaw
             : this.cling
-              ? Math.atan2(this.cling.axis === "x" ? this.cling.sign : 0, this.cling.axis === "z" ? this.cling.sign : 0)
+              ? this.cling.yaw
               : this.yaw
           : p.yaw;
       const prevX = rig.group.position.x;
@@ -1668,6 +1764,9 @@ export class GameWorld {
     });
   }
 
+  /** Called for every shot shown (local recoil or a remote hunter), at the muzzle. */
+  onShot?: (x: number, z: number, local: boolean) => void;
+
   playShot(hunterId: string, recoil = false) {
     const rig = this.players.get(hunterId);
     if (rig) rig.shootUntil = Date.now() + 200;
@@ -1689,6 +1788,7 @@ export class GameWorld {
     } else {
       return;
     }
+    this.onShot?.(this.muzzleWorld.x, this.muzzleWorld.z, recoil);
     this.tracerEnd.copy(this.muzzleWorld).addScaledVector(this.forward, 24);
     const geo = new THREE.BufferGeometry().setFromPoints([
       this.muzzleWorld.clone(),
@@ -2114,6 +2214,8 @@ export class GameWorld {
     disposeObject(this.mapGroup);
     for (const texture of this.imageTextures.values()) texture.dispose();
     this.imageTextures.clear();
+    setGlossEnv(null);
+    this.envTexture.dispose();
     this.renderer.dispose();
   }
 }
@@ -2145,6 +2247,7 @@ function materialKey(b: BoxDef) {
 }
 
 type LightingRig = { hemi: number; sun: number; skyColor: string; groundColor: string; sunColor: string };
+
 const LIGHTING_PRESETS: Record<NonNullable<GameMap["lighting"]>, LightingRig> = {
   day: { hemi: 1.05, sun: 1.35, skyColor: "#f2efe6", groundColor: "#3d2a1c", sunColor: "#fff4e0" },
   fluorescent: { hemi: 0.9, sun: 0.5, skyColor: "#eef2e4", groundColor: "#5a5340", sunColor: "#f6f8ec" },
@@ -2278,6 +2381,70 @@ function boxFacePoint(eye: THREE.Vector3, u: number, y: number, h: number) {
   const a = (u - 0.5) * 2 * h;
   if (Math.abs(eye.x) > Math.abs(eye.z)) return new THREE.Vector3(Math.sign(eye.x) * h, y, -Math.sign(eye.x) * a);
   return new THREE.Vector3(Math.sign(eye.z) * a, y, Math.sign(eye.z) * h);
+}
+
+/** Cling probe rays: shin, chest and head as fractions of the stick-pose height. */
+const CLING_PROBE_HEIGHTS = [0.15, 0.5, 0.85];
+/** Probe rays start this far out from the collider face (inside the body, clear of the surface). */
+const CLING_PROBE_START = 0.45;
+/** How far behind the collider face the rendered surface may sit and still be clung to. */
+const CLING_MAX_RECESS = 0.6;
+/** cos 55°: a surface turned further than this from the rail is a curve's flank. */
+const CLING_MAX_TURN_COS = 0.57;
+
+const _ta = new THREE.Vector3();
+const _tb = new THREE.Vector3();
+const _tc = new THREE.Vector3();
+const _hit = new THREE.Vector3();
+
+/** World-space triangles of every visible map mesh that overlap `region`, packed 9 floats each. */
+export function collectTris(root: THREE.Object3D, region: THREE.Box3): Float32Array {
+  const out: number[] = [];
+  const box = new THREE.Box3();
+  const tri = new THREE.Box3();
+  root.updateMatrixWorld(true);
+  root.traverseVisible((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const geo = mesh.geometry;
+    const pos = geo.getAttribute("position");
+    if (!pos) return;
+    if (!geo.boundingBox) geo.computeBoundingBox();
+    box.copy(geo.boundingBox!).applyMatrix4(mesh.matrixWorld);
+    if (!box.intersectsBox(region)) return;
+    const idx = geo.index;
+    const count = idx ? idx.count : pos.count;
+    for (let i = 0; i + 2 < count; i += 3) {
+      const ia = idx ? idx.getX(i) : i;
+      const ib = idx ? idx.getX(i + 1) : i + 1;
+      const ic = idx ? idx.getX(i + 2) : i + 2;
+      _ta.fromBufferAttribute(pos, ia).applyMatrix4(mesh.matrixWorld);
+      _tb.fromBufferAttribute(pos, ib).applyMatrix4(mesh.matrixWorld);
+      _tc.fromBufferAttribute(pos, ic).applyMatrix4(mesh.matrixWorld);
+      tri.makeEmpty().expandByPoint(_ta).expandByPoint(_tb).expandByPoint(_tc);
+      if (!tri.intersectsBox(region)) continue;
+      out.push(_ta.x, _ta.y, _ta.z, _tb.x, _tb.y, _tb.z, _tc.x, _tc.y, _tc.z);
+    }
+  });
+  return new Float32Array(out);
+}
+
+/** Nearest triangle hit along `ray` within `far`, with its horizontal normal. */
+export function castTris(tris: Float32Array, ray: THREE.Ray, far: number) {
+  let best: { dist: number; nx: number; nz: number } | null = null;
+  for (let i = 0; i < tris.length; i += 9) {
+    _ta.set(tris[i], tris[i + 1], tris[i + 2]);
+    _tb.set(tris[i + 3], tris[i + 4], tris[i + 5]);
+    _tc.set(tris[i + 6], tris[i + 7], tris[i + 8]);
+    if (!ray.intersectTriangle(_ta, _tb, _tc, false, _hit)) continue;
+    const dist = _hit.distanceTo(ray.origin);
+    if (dist > far || (best && dist >= best.dist)) continue;
+    _tb.sub(_ta);
+    _tc.sub(_ta);
+    _tb.cross(_tc);
+    best = { dist, nx: _tb.x, nz: _tb.z };
+  }
+  return best;
 }
 
 function clingPad() {

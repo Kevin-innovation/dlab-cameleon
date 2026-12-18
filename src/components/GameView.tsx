@@ -63,6 +63,7 @@ import { RoulettePanel } from "./game/RoulettePanel";
 import { RoomSocialPanel } from "./game/RoomSocialPanel";
 import { ScoreTab } from "./game/ScoreTab";
 import { useRoomDirectorySync } from "./game/useRoomDirectorySync";
+import { playCue, type Cue } from "@/lib/sfx";
 
 type Tool = "brush" | "dropper" | "fill" | "pattern";
 
@@ -320,6 +321,18 @@ export function GameView({
     };
     window.addEventListener("pointerdown", enableSound);
     window.addEventListener("keydown", enableSound);
+    /** A cue panned and attenuated from (x, z); without a position it plays centred at full volume. */
+    const cueAt = (cue: Cue, x?: number, z?: number) => {
+      if (x === undefined || z === undefined) return playCue(audio, cue);
+      const dx = x - world.localX, dz = z - world.localZ;
+      const distance = Math.hypot(dx, dz);
+      const pan = (Math.cos(world.yaw) * dx - Math.sin(world.yaw) * dz) / Math.max(1, distance);
+      playCue(audio, cue, { pan, distance });
+    };
+    world.onShot = (x, z, local) => (local ? cueAt("shot") : cueAt("shot", x, z));
+    let seenTagAt = session.getRoom().lastTag?.at ?? 0;
+    let seenStun = 0;
+    let lastTick = 0;
     const heard = new Map<string, number>();
     const lastWhistle = new Map<string, number>();
     const keys = input.keyboardKeys;
@@ -869,6 +882,10 @@ export function GameView({
       if (room.phase !== seenPhase) {
         const from = seenPhase;
         seenPhase = room.phase;
+        if (room.phase === "hunt") playCue(audio, "huntStart");
+        if (from === "hunt" && room.winner && me && isParticipant(room, me.id)) {
+          playCue(audio, room.winner === (isHunter(room, me.id) ? "hunters" : "hiders") ? "win" : "lose");
+        }
         if (room.phase === "hunt") {
           lastWhistle.clear();
           nearMiss.clear();
@@ -1142,6 +1159,19 @@ export function GameView({
         missedAcc.clear();
       }
 
+      if (room.lastTag && room.lastTag.at !== seenTagAt) {
+        seenTagAt = room.lastTag.at;
+        const victim = room.lastTag.id === session.myId() ? undefined : players.find((p) => p.id === room.lastTag?.id);
+        cueAt("caught", victim?.x, victim?.z);
+      }
+      const myStun = me ? room.stuns?.[me.id] ?? 0 : 0;
+      if (myStun > seenStun && myStun > session.serverNow()) playCue(audio, "stun");
+      seenStun = myStun;
+      if (room.phase === "hide") {
+        const left = Math.ceil((room.phaseEndsAt - session.serverNow()) / 1000);
+        if (left >= 1 && left <= 3 && left !== lastTick) playCue(audio, "tick");
+        lastTick = left;
+      }
       if (room.phase === "hunt") {
         for (const t of room.taunts) {
           if ((heard.get(t.id) ?? 0) >= t.at) continue;
