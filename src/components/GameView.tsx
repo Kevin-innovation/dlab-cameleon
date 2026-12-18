@@ -203,6 +203,8 @@ export function GameView({
   const [clinging, setClinging] = useState(false);
   /** Match the body's finish to the wall on clinging (paint panel option, on by default). */
   const [autoFinish, setAutoFinish] = useState(true);
+  /** Colours of the surfaces around the player, nearest first: one tap paints the whole body. */
+  const [swatches, setSwatches] = useState<{ color: string; roughness: number }[]>([]);
   const [tabOpen, setTabOpen] = useState(false);
   const [socialOpen, setSocialOpen] = useState(false);
   const [graphicsError, setGraphicsError] = useState("");
@@ -245,6 +247,10 @@ export function GameView({
     paintOpenRef.current = paintOpen;
     if (paintOpen) exitPointerLockSafely();
   }, [paintOpen]);
+  // Re-read the surroundings whenever the palette opens or the player grabs/leaves a wall.
+  useEffect(() => {
+    if (paintOpen && worldRef.current) setSwatches(worldRef.current.nearbySwatches());
+  }, [paintOpen, clinging]);
   // Pin the document while playing (see body.game-active in globals.css).
   useEffect(() => {
     document.body.classList.add("game-active");
@@ -1938,19 +1944,19 @@ export function GameView({
 
         {paintOpen && showPoses && (
           <aside
-            className="paint-panel absolute bottom-24 right-3 z-20 max-h-[calc(100dvh-6rem)] w-[230px] overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#121a16]/95 p-3 shadow-xl"
+            className="paint-panel absolute bottom-24 right-3 z-20 max-h-[calc(100dvh-6rem)] w-[260px] overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#121a16]/95 p-3 shadow-xl"
             role="dialog"
             aria-modal="false"
             aria-labelledby="paint-panel-title"
           >
-            <div className="paint-head mb-2 flex items-center justify-between text-sm">
-              <span id="paint-panel-title" className="font-display">위장 팔레트</span>
+            <div className="paint-head mb-2 flex items-center justify-between text-lb-body">
+              <span id="paint-panel-title" className="font-bold">위장 팔레트</span>
               <button type="button" onClick={() => setPaintOpen(false)}>
                 닫기
               </button>
             </div>
             <canvas ref={previewRef} width={200} height={200} aria-label="현재 내 캐릭터 미리보기" className="paint-preview w-full rounded-xl bg-[#0b100d]" />
-            <div className="paint-orbit mt-2 flex gap-1 text-xs">
+            <div className="paint-orbit mt-2 flex gap-1 text-lb-meta">
               <button type="button" aria-label="왼쪽으로 돌려 보기" className="rounded-lg bg-white/10 px-3 py-2" onClick={() => { if (worldRef.current) worldRef.current.paintAngle -= Math.PI / 4; }}>↶</button>
               <button type="button" className="flex-1 rounded-lg bg-white/10" onClick={() => {
                 const world = worldRef.current;
@@ -1972,10 +1978,10 @@ export function GameView({
                   type="button"
                   aria-pressed={tool === id}
                   onClick={() => setTool(id)}
-                  className={`flex items-center justify-between rounded-lg px-2 py-1 text-[12px] ${tool === id ? "bg-lime text-black" : "bg-white/10"}`}
+                  className={`flex min-w-0 items-center justify-between gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-lb-meta ${tool === id ? "bg-lime text-black" : "bg-white/10"}`}
                 >
                   <span>{label}</span>
-                  <kbd className="hidden text-[10px] opacity-60 sm:inline">{key}</kbd>
+                  <kbd className="hidden opacity-60 sm:inline">{key}</kbd>
                 </button>
               ))}
             </div>
@@ -1983,7 +1989,7 @@ export function GameView({
             <div className="paint-wheel">
               <ColorWheel value={color} onChange={pickColor} recent={recentColors} />
             </div>
-            <label className="paint-finish mt-1 flex items-center gap-2 whitespace-nowrap text-xs">
+            <label className="paint-finish mt-1 flex items-center gap-2 whitespace-nowrap text-lb-meta">
               재질
               <input
                 type="range"
@@ -1996,13 +2002,13 @@ export function GameView({
                 aria-valuetext={finishLabel(roughness)}
                 className="w-full"
               />
-              <span className="w-10 shrink-0 text-right text-[10px] text-white/70">{finishLabel(roughness)}</span>
+              <span className="w-10 shrink-0 text-right text-lb-meta text-white/70">{finishLabel(roughness)}</span>
             </label>
-            <label className="paint-auto-finish mt-1 flex items-center gap-2 text-[11px] text-white/75">
+            <label className="paint-auto-finish mt-1 flex items-center gap-2 text-lb-meta text-white/75">
               <input type="checkbox" name="autoFinish" checked={autoFinish} onChange={(e) => setAutoFinish(e.target.checked)} />
               벽에 붙으면 재질을 벽에 맞추기
             </label>
-            <label className="paint-brush mt-1 flex items-center gap-2 text-xs">
+            <label className="paint-brush mt-1 flex items-center gap-2 text-lb-meta">
               붓
               <input
                 type="range"
@@ -2015,8 +2021,46 @@ export function GameView({
                 className="w-full"
               />
             </label>
+            <section className="paint-suggest mt-3" aria-labelledby="paint-suggest-title">
+              <div className="flex items-center justify-between text-lb-meta">
+                <span id="paint-suggest-title" className="font-semibold">주변 추천 색</span>
+                <button
+                  type="button"
+                  className="rounded-md bg-white/10 px-2 py-0.5"
+                  onClick={() => worldRef.current && setSwatches(worldRef.current.nearbySwatches())}
+                >
+                  다시 찾기
+                </button>
+              </div>
+              {swatches.length ? (
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {swatches.map((s, i) => (
+                    <button
+                      key={s.color}
+                      type="button"
+                      aria-label={`${i === 0 ? "가장 가까운 표면 색" : "주변 색"} ${s.color}로 몸 전체 칠하기`}
+                      title={s.color}
+                      className={`h-8 w-8 rounded-lg border-2 ${i === 0 ? "border-lime" : "border-white/25"}`}
+                      style={{ backgroundColor: s.color }}
+                      onClick={() => {
+                        pickColor(s.color);
+                        colorRef.current = s.color;
+                        setTargetColor(s.color);
+                        setTargetRoughness(s.roughness);
+                        setRoughness(s.roughness);
+                        session.me().set("fill", s.color, true);
+                        session.me().set("blobs", [], true);
+                      }}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-1 text-lb-meta text-white/60">근처에 색을 읽을 표면이 없습니다.</p>
+              )}
+              <p className="mt-1 text-lb-meta text-white/60">누르면 몸 전체가 그 색과 재질로 바뀝니다. 테두리가 밝은 칸이 가장 가까운 표면입니다.</p>
+            </section>
             <div className="paint-meter mt-3 rounded-xl border border-white/10 bg-white/5 p-2.5">
-              <div className="flex items-center justify-between text-xs">
+              <div className="flex items-center justify-between text-lb-meta">
                 <span className="font-semibold">표본 위장도</span>
                 <span className={camouflage.score !== null && camouflage.score >= 68 ? "text-lime" : "text-pink"}>
                   {camouflage.score === null ? "—" : `${camouflage.score}%`}
@@ -2036,9 +2080,9 @@ export function GameView({
                   style={{ width: `${camouflage.score ?? 0}%` }}
                 />
               </div>
-              <div className="mt-2 text-[11px] font-semibold text-white/85">{camouflage.label}</div>
-              <div className="mt-1 text-[10px] leading-snug text-white/60">{camouflage.detail}</div>
-              <div className="mt-2 flex items-center gap-2 text-[10px] text-white/60">
+              <div className="mt-2 text-lb-meta font-semibold text-white/85">{camouflage.label}</div>
+              <div className="mt-1 text-lb-meta leading-snug text-white/60">{camouflage.detail}</div>
+              <div className="mt-2 flex items-center gap-2 text-lb-meta text-white/60">
                 <span
                   className="h-4 w-4 shrink-0 rounded-full border border-white/25"
                   style={{ backgroundColor: targetColor || "#2a332d" }}
@@ -2052,7 +2096,7 @@ export function GameView({
               {targetRoughness !== null && Math.abs(targetRoughness - roughness) > 0.08 && (
                 <button
                   type="button"
-                  className="mt-2 w-full rounded-lg bg-white/15 py-1.5 text-[11px] font-semibold"
+                  className="mt-2 w-full rounded-lg bg-white/15 py-1.5 text-lb-meta font-semibold"
                   onClick={() => setRoughness(targetRoughness)}
                 >
                   추천 재질로 맞추기 ({finishLabel(targetRoughness)})
@@ -2061,7 +2105,7 @@ export function GameView({
               {targetColor && (
                 <button
                   type="button"
-                  className="mt-2 w-full rounded-lg bg-lime/90 py-1.5 text-[11px] font-semibold text-black"
+                  className="mt-2 w-full rounded-lg bg-lime/90 py-1.5 text-lb-meta font-semibold text-black"
                   onClick={() => {
                     pickColor(targetColor);
                     colorRef.current = targetColor;
@@ -2079,13 +2123,13 @@ export function GameView({
                 aria-pressed={mirror}
                 title="좌우 대칭 (M): 왼팔에 칠하면 오른팔에도"
                 onClick={() => setMirror((v) => !v)}
-                className={`flex-1 rounded-lg py-1 text-xs ${mirror ? "bg-lime text-black" : "bg-white/10"}`}
+                className={`flex-1 rounded-lg py-1 text-lb-meta ${mirror ? "bg-lime text-black" : "bg-white/10"}`}
               >
                 대칭 {mirror ? "켬" : "끔"}
               </button>
               <button
                 type="button"
-                className="flex-1 rounded-lg bg-white/10 py-1 text-xs"
+                className="flex-1 rounded-lg bg-white/10 py-1 text-lb-meta"
                 onClick={() => {
                   session.me().set("fill", color, true);
                   session.me().set("blobs", [], true);
@@ -2095,7 +2139,7 @@ export function GameView({
               </button>
               <button
                 type="button"
-                className="flex-1 rounded-lg bg-white/10 py-1 text-xs"
+                className="flex-1 rounded-lg bg-white/10 py-1 text-lb-meta"
                 onClick={() => {
                   session.me().set("fill", WHITE, true);
                   session.me().set("blobs", [], true);
@@ -2104,7 +2148,7 @@ export function GameView({
                 지우기
               </button>
             </div>
-            <p className="mt-2 text-[11px] leading-snug text-white/65">
+            <p className="mt-2 text-lb-meta leading-snug text-white/65">
               {tool === "pattern"
                 ? "숨을 표면이 몸 뒤로 보이게 시점을 맞추고 화면을 클릭하면, 그 시점에서 몸 뒤에 보이는 무늬가 몸에 그대로 입혀집니다."
                 : tool === "fill"

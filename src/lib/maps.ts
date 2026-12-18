@@ -663,8 +663,12 @@ const barrel = (x: number, z: number, color = "#b03a2e", size = 1.3): BoxDef =>
 function extraCover(map: GameMap): BoxDef[] {
   if (map.id === "west-wing") return extraCover(backrooms).filter((b) => b.x < 20);
   if (map.id === "gallery") {
-    /** 0.9m plinth, the same size as the cube body, optionally with a bust on top. */
-    const plinth = (x: number, z: number, color = "#e8e4da", bust = true): BoxDef[] => [
+    /**
+     * 0.9m plinth, the same size as the cube body. Every other one carries a bust, so a bare
+     * plinth is ordinary and a cube-shaped hider does not stand out for missing its ball.
+     */
+    let plinths = 0;
+    const plinth = (x: number, z: number, color = "#e8e4da", bust = plinths++ % 2 === 0): BoxDef[] => [
       B(x, z, 0.9, 0.9, color, { h: 0.9, collide: true }),
       ...(bust ? [B(x + 0.2, z + 0.2, 0.5, 0.5, "#9aa0a6", { y: 0.9, h: 0.6, shape: "sphere" as const, collide: false })] : []),
     ];

@@ -2012,6 +2012,39 @@ export class GameWorld {
     return color ? { color, roughness } : null;
   }
 
+  /**
+   * Suggested camouflage: the surfaces right around the player (12 directions at chest height and
+   * the floor), nearest first and without near-duplicates. The clung wall, being closest, leads.
+   */
+  nearbySwatches(max = 6): { color: string; roughness: number }[] {
+    const origin = new THREE.Vector3(this.localX, this.localY + 1, this.localZ);
+    const dirs = [new THREE.Vector3(0, -1, 0)];
+    for (let i = 0; i < 12; i++) dirs.push(new THREE.Vector3(Math.sin((i / 12) * Math.PI * 2), 0, Math.cos((i / 12) * Math.PI * 2)));
+    const found: { color: string; roughness: number; dist: number }[] = [];
+    const ray = new THREE.Raycaster();
+    ray.far = SWATCH_REACH;
+    for (const dir of dirs) {
+      ray.set(origin, dir);
+      const hit = ray.intersectObjects(this.mapGroup.children, true).find((h) => (h.object as THREE.Mesh).isMesh);
+      if (!hit) continue;
+      const mesh = hit.object as THREE.Mesh;
+      const color = this.colorFromHit(mesh, hit);
+      if (!color) continue;
+      const material = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
+      const roughness = typeof material?.roughness === "number" ? Math.max(0, Math.min(1, material.roughness)) : 0.7;
+      // The floor is under every hider; rank it as if it were at arm's length.
+      found.push({ color, roughness, dist: dir.y < 0 ? 1.2 : hit.distance });
+    }
+    found.sort((a, b) => a.dist - b.dist);
+    const out: { color: string; roughness: number }[] = [];
+    for (const f of found) {
+      if (out.some((o) => colorDistance(o.color, f.color) < SWATCH_MIN_DIFF)) continue;
+      out.push({ color: f.color, roughness: f.roughness });
+      if (out.length >= max) break;
+    }
+    return out;
+  }
+
   private colorFromHit(mesh: THREE.Mesh, hit: THREE.Intersection): string | null {
     const canvas = mesh.userData.canvas as HTMLCanvasElement | undefined;
     if (canvas && hit.uv) {
@@ -2420,6 +2453,17 @@ export function unlight(seen: number, white: number) {
   if (white < 8) return seen;
   const ratio = toLinear(seen) / Math.max(1e-4, toLinear(white));
   return Math.round(255 * Math.pow(Math.min(1, ratio), 1 / 2.2));
+}
+
+/** Suggested colours come from surfaces within this reach (m). */
+const SWATCH_REACH = 6;
+/** Two suggestions closer than this (RGB distance) count as the same colour. */
+const SWATCH_MIN_DIFF = 28;
+
+/** RGB distance of two #rrggbb colours, in 0..255 units (sRGB, as the player sees them). */
+export function colorDistance(a: string, b: string) {
+  const ch = (hex: string, i: number) => parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16);
+  return Math.hypot(ch(a, 0) - ch(b, 0), ch(a, 1) - ch(b, 1), ch(a, 2) - ch(b, 2));
 }
 
 /** Cling probe rays: shin, chest and head as fractions of the stick-pose height. */
