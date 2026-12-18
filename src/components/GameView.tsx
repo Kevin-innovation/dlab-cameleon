@@ -332,6 +332,8 @@ export function GameView({
     world.onShot = (x, z, local) => (local ? cueAt("shot") : cueAt("shot", x, z));
     let seenTagAt = session.getRoom().lastTag?.at ?? 0;
     let seenStun = 0;
+    /** When this client saw the hunt start, and with how many hunters (for the round log). */
+    let huntStart = { at: 0, hunters: 0 };
     let lastTick = 0;
     const heard = new Map<string, number>();
     const lastWhistle = new Map<string, number>();
@@ -882,7 +884,27 @@ export function GameView({
       if (room.phase !== seenPhase) {
         const from = seenPhase;
         seenPhase = room.phase;
-        if (room.phase === "hunt") playCue(audio, "huntStart");
+        if (room.phase === "hunt") {
+          playCue(audio, "huntStart");
+          huntStart = { at: session.serverNow(), hunters: room.hunterIds.length };
+        }
+        // Balance log: the online host reports each finished round once (no player names or ids).
+        // Production builds only: local QA runs share the production Redis and would skew the numbers.
+        if (process.env.NODE_ENV === "production" && from === "hunt" && session.kind === "online" && session.isHost() && session.roomCode && huntStart.at) {
+          const record = {
+            id: `${session.roomCode}:${room.round}`,
+            mode: room.mode,
+            mapId: room.mapId,
+            winner: isSearchRace(room) ? "none" : room.winner ?? "none",
+            players: room.participantIds.length,
+            hunters: Math.min(huntStart.hunters, room.participantIds.length),
+            caught: Math.min(room.caughtIds.length, room.participantIds.length),
+            huntSec: Math.max(0, Math.round((session.serverNow() - huntStart.at) / 1000)),
+            huntTime: room.huntTime,
+          };
+          huntStart = { at: 0, hunters: 0 };
+          void fetch("/api/rounds", { method: "POST", body: JSON.stringify(record), keepalive: true }).catch(() => {});
+        }
         if (from === "hunt" && room.winner && me && isParticipant(room, me.id)) {
           playCue(audio, room.winner === (isHunter(room, me.id) ? "hunters" : "hiders") ? "win" : "lose");
         }
