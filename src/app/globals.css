@@ -55,6 +55,16 @@ body {
   font-family: var(--font-ui);
   overflow-x: hidden;
   overscroll-behavior: none;
+  /* Korean breaks between words, never inside one ("부위 채우/기"); long tokens may still wrap. */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+/* No single word stranded on a last line. */
+p,
+li,
+dd {
+  text-wrap: pretty;
 }
 
 /* While the game view is mounted the document is pinned to the visual viewport: no page
