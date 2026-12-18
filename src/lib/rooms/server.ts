@@ -87,3 +87,40 @@ export function directoryErrorResponse(error: unknown): Response {
     body: { ok: false, error: unavailable ? "room directory unavailable" : "internal error" },
   });
 }
+
+/** Finished-round records for balance tuning: a capped Redis list, or memory in development. */
+export interface RoundLogStore {
+  add(record: unknown): Promise<void>;
+  list(): Promise<unknown[]>;
+}
+
+const ROUND_LOG_KEY = "cm:rounds";
+/** Enough for a few hundred play sessions; older rounds roll off. */
+const ROUND_LOG_MAX = 2000;
+let roundLog: RoundLogStore | null = null;
+
+export function getRoundLogStore(): RoundLogStore {
+  if (roundLog) return roundLog;
+  const credentials = readCredentials();
+  if (credentials) {
+    const redis = new Redis({ url: credentials.url, token: credentials.token });
+    roundLog = {
+      add: async (record) => {
+        await redis.lpush(ROUND_LOG_KEY, record);
+        await redis.ltrim(ROUND_LOG_KEY, 0, ROUND_LOG_MAX - 1);
+      },
+      list: () => redis.lrange(ROUND_LOG_KEY, 0, ROUND_LOG_MAX - 1),
+    };
+    return roundLog;
+  }
+  if (process.env.VERCEL_ENV === "production") throw new DirectoryUnavailableError();
+  const memory: unknown[] = [];
+  roundLog = {
+    add: async (record) => {
+      memory.unshift(record);
+      memory.length = Math.min(memory.length, ROUND_LOG_MAX);
+    },
+    list: async () => memory.slice(),
+  };
+  return roundLog;
+}
