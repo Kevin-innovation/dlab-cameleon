@@ -52,7 +52,7 @@ import {
 } from "@/lib/round";
 import { gatherPositions } from "@/lib/gather";
 import { accrueMissed, isCloseTaunt, settleTaunts, stepNearMiss, type NearMissEntry } from "@/lib/missed";
-import { hudSignature, snapsFrom, type Session } from "@/lib/session";
+import { hudSignature, snapsFrom, withLeaveGrace, type Session } from "@/lib/session";
 import { debugBrains, resetSoloBots, tickSoloBots } from "@/lib/ai";
 import type { PaintBlob, PlayerSnap, Pose, RoomState, RoundStats } from "@/lib/types";
 import { CUBE_POSES, effectiveBodySize, isCubePose, poseForShape, POSES, type BodyShape } from "@/lib/types";
@@ -70,6 +70,8 @@ type Tool = "brush" | "dropper" | "fill" | "pattern";
 const LOOK_SCALE_KEY = "camelon:lookScale";
 const BOT_TICK_HZ = 15;
 const MISSED_SIGHT_HZ = 10;
+/** How long a participant may be missing from the host's list before counting as gone. */
+const LEAVE_GRACE_MS = 10_000;
 
 const KEY_BY_CODE: Record<string, string> = {
   KeyW: "w",
@@ -332,6 +334,8 @@ export function GameView({
     world.onShot = (x, z, local) => (local ? cueAt("shot") : cueAt("shot", x, z));
     let seenTagAt = session.getRoom().lastTag?.at ?? 0;
     let seenStun = 0;
+    /** Host only: when each participant first went missing from this client's player list. */
+    const absentSince = new Map<string, number>();
     /** When this client saw the hunt start, and with how many hunters (for the round log). */
     let huntStart = { at: 0, hunters: 0 };
     let lastTick = 0;
@@ -1074,7 +1078,9 @@ export function GameView({
       // Touch shots and practice bots can synchronously change the room during this frame.
       room = session.getRoom();
       if (session.isHost()) {
-        const livePlayers = players;
+        const livePlayers = session.kind === "online"
+          ? withLeaveGrace(players, room.participantIds, absentSince, session.serverNow(), LEAVE_GRACE_MS)
+          : players;
         if (!wasHost) {
           // Host acquisition (initial or migration): adopt every player's current
           // sequence so already-played taunts are not replayed by the new host.
@@ -1179,6 +1185,7 @@ export function GameView({
       } else {
         wasHost = false;
         missedAcc.clear();
+        absentSince.clear();
       }
 
       if (room.lastTag && room.lastTag.at !== seenTagAt) {

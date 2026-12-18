@@ -14,7 +14,7 @@ export const MODE_NAMES = { normal: "기본", infection: "감염", twin: "분신
 export const MODE_DESCS: Record<keyof typeof MODE_NAMES, string> = {
   normal: "술래가 숨은 사람을 찾습니다. 들키면 관전으로 빠집니다.",
   infection: "들킨 사람이 술래 편에 합류해, 술래가 점점 늘어납니다.",
-  twin: "숨는 사람은 위장 시간에 Q로 내 분신을 하나 둘 수 있습니다. 술래는 진짜를 골라 쏴야 합니다.",
+  twin: "숨는 사람은 위장 시간에 Q로 내 분신을 하나 둘 수 있습니다. 분신과 본체 중 어느 쪽이 맞아도 잡히니 둘 다 숨겨야 합니다.",
   race: "술래 없이 모두 숨었다가, 수색 때는 모두가 남이 숨은 자리를 찾습니다. 빨리 찾을수록 점수가 큽니다.",
   clue: "동시 수색과 같지만 한 번에 한 명씩, 그 사람의 무늬를 보고 제한 시간 안에 찾습니다.",
 };

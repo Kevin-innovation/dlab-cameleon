@@ -1332,36 +1332,39 @@ export class GameWorld {
     // wall or prop; the clung box itself is excluded since we sit on its face.
     const others = this.colliders.filter((b) => !sameCollider(b, cling.box));
     const h = poseHeight("stick") * BODY_SCALE[this.bodySize].y;
-    // Slide along the rail only while the rendered surface is still there to rest on.
-    let nextA = Math.max(cling.minA, Math.min(cling.maxA, cling.a + railSign * along * speed));
-    let placed = { x: this.localX, z: this.localZ, yaw: cling.yaw };
-    if (along || climb) {
-      let probe = this.clingProbe(nextA, this.localY);
-      if (along && !probe && cling.tris.length) {
-        nextA = cling.a;
-        probe = this.clingProbe(nextA, this.localY);
-      }
-      placed = this.clingPlace(nextA, probe);
-    }
-    // Box-only checks: on a perimeter wall the body legitimately sits inside the room-edge margin.
-    if (blockedByBoxes(placed.x, placed.z, r, others, this.localY, this.localY + h)) {
-      nextA = cling.a;
-      placed = { x: this.localX, z: this.localZ, yaw: cling.yaw };
-    }
-    const nextX = placed.x;
-    const nextZ = placed.z;
+    // Height first, so the contact below is measured where the body ends up (a vase or lamp
+    // changes girth with height; probing at the old height left a gap or an overlap).
     let nextY = Math.max(0, Math.min(this.clingFeetMax(cling.maxY), this.localY + climb * speed));
     // Climbing past the top of a tapering prop (a vase, a lamp) leaves nothing to hold on to.
-    if (climb > 0 && cling.tris.length && !this.clingProbe(nextA, nextY)) nextY = this.localY;
+    if (climb > 0 && cling.tris.length && !this.clingProbe(cling.a, nextY)) nextY = this.localY;
     if (climb > 0) {
-      const overhead = headHit(nextX, nextZ, r, this.localY + h, nextY + h, others);
+      const overhead = headHit(this.localX, this.localZ, r, this.localY + h, nextY + h, others);
       if (overhead !== null) nextY = Math.max(0, overhead - h - 0.02);
     }
-    this.localX = nextX;
-    this.localZ = nextZ;
-    cling.a = nextA;
-    cling.yaw = placed.yaw;
-    if (!blockedByBoxes(nextX, nextZ, r, others, nextY, nextY + h)) this.localY = nextY;
+    // Slide along the rail only while the rendered surface is still there to rest on.
+    let nextA = Math.max(cling.minA, Math.min(cling.maxA, cling.a + railSign * along * speed));
+    if (along || climb) {
+      let probe = this.clingProbe(nextA, nextY);
+      if (along && !probe && cling.tris.length) {
+        nextA = cling.a;
+        probe = this.clingProbe(nextA, nextY);
+      }
+      // Sliding down a prop to where it no longer reaches the body (under a lamp shade): let go.
+      if (!probe && cling.tris.length) {
+        this.localY = nextY;
+        this.detachFromWall(Math.sin(cling.yaw), Math.cos(cling.yaw));
+        this.grounded = this.localY <= 0.04;
+        return;
+      }
+      const placed = this.clingPlace(nextA, probe);
+      // Box-only checks: on a perimeter wall the body legitimately sits inside the room-edge margin.
+      if (blockedByBoxes(placed.x, placed.z, r, others, nextY, nextY + h)) return;
+      this.localX = placed.x;
+      this.localZ = placed.z;
+      this.localY = nextY;
+      cling.a = nextA;
+      cling.yaw = placed.yaw;
+    }
     this.vy = 0;
     this.yaw = cling.yaw;
     // Do not re-apply the room boundary clamp on the axis that is attached to
@@ -2085,6 +2088,22 @@ export class GameWorld {
     const pixels = new Uint8Array(size.x * size.y * 4);
     gl.readPixels(0, 0, size.x, size.y, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
     rig.group.visible = true;
+    // The pixels already carry the room's lighting, and the body lights its paint again. Render the
+    // body plain white from the same view to read how bright each spot gets, then divide it out.
+    const shade = new Uint8Array(size.x * size.y * 4);
+    const swapped = Object.values(rig.parts).map((part) => {
+      const mat = part.mesh.material as THREE.MeshStandardMaterial;
+      const saved = { mat, map: mat.map, color: mat.color.clone() };
+      mat.map = WHITE_TEXTURE;
+      mat.color.set(0xffffff);
+      return saved;
+    });
+    this.renderer.render(this.scene, camera);
+    gl.readPixels(0, 0, size.x, size.y, gl.RGBA, gl.UNSIGNED_BYTE, shade);
+    for (const { mat, map, color } of swapped) {
+      mat.map = map;
+      mat.color.copy(color);
+    }
     // Put the normal frame straight back so the body never flickers out.
     if (camera === this.camera) this.renderer.render(this.scene, this.camera);
     rig.group.updateMatrixWorld(true);
@@ -2115,7 +2134,7 @@ export class GameWorld {
           const px = Math.min(size.x - 1, Math.floor((point.x + 1) / 2 * size.x));
           const py = Math.min(size.y - 1, Math.floor((point.y + 1) / 2 * size.y));
           const i = (py * size.x + px) * 4;
-          const color = quantizeRgb(pixels[i], pixels[i + 1], pixels[i + 2]);
+          const color = quantizeRgb(unlight(pixels[i], shade[i]), unlight(pixels[i + 1], shade[i + 1]), unlight(pixels[i + 2], shade[i + 2]));
           out.push(color);
           if ((row * PAINT_GRID + col) % 7 === 0) samples.push(color);
         }
@@ -2381,6 +2400,26 @@ function boxFacePoint(eye: THREE.Vector3, u: number, y: number, h: number) {
   const a = (u - 0.5) * 2 * h;
   if (Math.abs(eye.x) > Math.abs(eye.z)) return new THREE.Vector3(Math.sign(eye.x) * h, y, -Math.sign(eye.x) * a);
   return new THREE.Vector3(Math.sign(eye.z) * a, y, Math.sign(eye.z) * h);
+}
+
+/** 1×1 white map swapped onto the body for the lighting pass (keeps the shader variant, no recompile). */
+const WHITE_TEXTURE = (() => {
+  const t = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.needsUpdate = true;
+  return t;
+})();
+
+const toLinear = (c: number) => Math.pow(c / 255, 2.2);
+
+/**
+ * Seen colour → paint colour: divide by how bright a white body renders at the same spot (in
+ * linear light), so the paint comes out as bright as the surface behind it once lit again.
+ */
+export function unlight(seen: number, white: number) {
+  if (white < 8) return seen;
+  const ratio = toLinear(seen) / Math.max(1e-4, toLinear(white));
+  return Math.round(255 * Math.pow(Math.min(1, ratio), 1 / 2.2));
 }
 
 /** Cling probe rays: shin, chest and head as fractions of the stick-pose height. */

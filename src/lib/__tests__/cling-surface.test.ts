@@ -18,3 +18,13 @@ describe("cling surface probe", () => {
     expect(Math.abs(flank.nx) / Math.hypot(flank.nx, flank.nz)).toBeLessThan(0.7);
   });
 });
+
+describe("pattern copy lighting", () => {
+  it("divides the room lighting out of a seen colour", async () => {
+    const { unlight } = await import("../engine/world");
+    expect(unlight(120, 120)).toBe(255); // as bright as a white body there: the surface is white
+    expect(unlight(0, 200)).toBe(0);
+    expect(unlight(50, 4)).toBe(50); // no usable lighting sample: keep what was seen
+    expect(unlight(60, 200)).toBeGreaterThan(60); // a lit-twice colour must come out brighter
+  });
+});

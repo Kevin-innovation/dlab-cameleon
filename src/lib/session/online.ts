@@ -34,6 +34,9 @@ const CLOCK_SAMPLES = 5;
 const CLOCK_RESYNC_MS = 30000;
 const CLOCK_TIMEOUT_MS = 2000;
 
+/** A player absent from Playroom's participant snapshot this long (without onQuit) is dropped. */
+const SNAPSHOT_DROP_MS = 10_000;
+const missingSince = new Map<string, number>();
 const joined = new Map<string, { id: string; get: SessionPlayer["get"]; set: SessionPlayer["set"] }>();
 
 /** Playroom's typings say Record<id, PlayerState>, but the runtime hands back an array; key by `.id` ourselves. */
@@ -64,6 +67,7 @@ export async function connectOnline(opts: {
   meta?: Partial<RoomMeta>;
 }): Promise<Session> {
   joined.clear();
+  missingSince.clear();
   const maxPlayers = Math.max(2, Math.min(MAX_PLAYERS, opts.maxPlayers ?? MAX_PLAYERS));
   await insertCoin({
     skipLobby: true,
@@ -100,6 +104,8 @@ export async function connectOnline(opts: {
 
   const me = myPlayer();
   registerPlayer(me);
+  /** After a kick or leave Playroom has no current player, but the UI renders a few more frames. */
+  const self = () => myPlayer() ?? me;
   const others = () =>
     Object.values(getParticipants())
       .filter((p) => p.id !== me.id)
@@ -259,7 +265,7 @@ export async function connectOnline(opts: {
   RPC.register("kick", async (payload, sender) => {
     const targetId = String(payload?.targetId ?? "");
     const room = (getState("room") as RoomState | undefined) ?? emptyRoom();
-    if (targetId !== myPlayer().id) return;
+    if (targetId !== self().id) return;
     if (sender.id !== room.hostId) return;
     leaveKicked();
   });
@@ -273,7 +279,7 @@ export async function connectOnline(opts: {
   return {
     kind: "online",
     roomCode,
-    myId: () => myPlayer().id,
+    myId: () => self().id,
     isHost: () => isHost(),
     serverNow,
     getRoom: () => (getState("room") as RoomState) || emptyRoom(),
@@ -289,8 +295,16 @@ export async function connectOnline(opts: {
     players: () => {
       try {
         const participants = participantsById();
+        // Quits arrive through onQuit. The participant snapshot can lag behind onPlayerJoin, so a
+        // player missing from it is only dropped after a sustained absence, not on the first miss.
+        const now = Date.now();
         for (const id of joined.keys()) {
-          if (!participants.has(id)) joined.delete(id);
+          if (participants.has(id) || id === self().id) missingSince.delete(id);
+          else if (!missingSince.has(id)) missingSince.set(id, now);
+          else if (now - missingSince.get(id)! > SNAPSHOT_DROP_MS) {
+            joined.delete(id);
+            missingSince.delete(id);
+          }
         }
         for (const player of participants.values()) {
           if (!joined.has(player.id)) registerPlayer(player);
@@ -301,11 +315,17 @@ export async function connectOnline(opts: {
       return [...joined.values()];
     },
     me: () => {
-      const p = myPlayer();
+      const p = self();
       return {
         id: p.id,
         get: (k) => p.getState(k),
-        set: (k, v, rel) => p.setState(k, v, rel),
+        set: (k, v, rel) => {
+          try {
+            p.setState(k, v, rel);
+          } catch {
+            // The player already left the room; nothing to publish.
+          }
+        },
       };
     },
     callShot: (targetId, _hunterId, shotSeq) => {
@@ -328,7 +348,7 @@ export async function connectOnline(opts: {
       void RPC.call("chat", { text: text.slice(0, CHAT_TEXT_MAX) }, RPC.Mode.HOST);
     },
     kick: (playerId) => {
-      if (!isHost() || playerId === myPlayer().id) return;
+      if (!isHost() || playerId === self().id) return;
       const target = participantsById().get(playerId);
       if (!target) return;
       const name = String(target.getState("name") ?? "손님").trim().slice(0, 12) || "손님";
