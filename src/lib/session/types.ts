@@ -68,6 +68,31 @@ function readSnap(p: SessionPlayer): PlayerSnap {
   };
 }
 
+/**
+ * The host's view of who is still in the round. A participant missing from this client's player
+ * list (Playroom's list can lag, and a new host may not have seen everyone yet) still counts as
+ * present, with a placeholder snapshot, until it has been missing for `graceMs`. Without this, a
+ * host hand-over could drop a connected hunter and end the round on the spot.
+ */
+export function withLeaveGrace(
+  players: PlayerSnap[],
+  participantIds: string[],
+  absentSince: Map<string, number>,
+  now: number,
+  graceMs: number,
+): PlayerSnap[] {
+  const present = new Set(players.map((p) => p.id));
+  for (const id of absentSince.keys()) if (present.has(id) || !participantIds.includes(id)) absentSince.delete(id);
+  const pending: PlayerSnap[] = [];
+  for (const id of participantIds) {
+    if (present.has(id)) continue;
+    const since = absentSince.get(id) ?? now;
+    absentSince.set(id, since);
+    if (now - since < graceMs) pending.push(readSnap({ id, get: () => undefined, set: () => {} }));
+  }
+  return pending.length ? [...players, ...pending] : players;
+}
+
 export function snapsFrom(session: Session): PlayerSnap[] {
   return session.players().map(readSnap);
 }
