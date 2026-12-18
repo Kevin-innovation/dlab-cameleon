@@ -695,6 +695,10 @@ function extraCover(map: GameMap): BoxDef[] {
       bench(24, 10), bench(24, 26), bench(45, 10), bench(45, 26),
       ...plinth(27, 5), ...plinth(42, 5), ...plinth(28, 30), ...plinth(42, 30), ...plinth(37, 33, "#2b2b2b"), ...plinth(26, 17), ...plinth(47, 17, "#2b2b2b"),
       panel(29, 8, 4, 0.3, ...CHECK), panel(39, 27, 4, 0.3, ...STRIPE),
+      // 홀 가운데 섬: 양면 전시벽·무늬 큐브·좌대·진열장으로 빈 바닥을 끊는다
+      panel(31.5, 23, 0.3, 4, "wallpaper", ["#ece8de", "#ddd7c9"]), panel(41.5, 11, 0.3, 4, ...TILE),
+      ...cubes(25, 21.5, [DOTS, TILE, CHECK, STRIPE]), ...cubes(44.5, 23.5, [STRIPE, CHECK, TILE, DOTS]),
+      ...plinth(31, 12), ...plinth(41, 25, "#2b2b2b"), showcase(36.5, 25.5),
       art(23, 0.2, 3, 0.06, ...DOTS, 2), art(30, 0.2, 3, 0.06, ...CHECK, 2), art(40, 0.2, 3, 0.06, ...STRIPE, 2), art(46, 0.2, 3, 0.06, ...TILE, 2),
       // 조각 전시실: 좌대 줄과 칸막이, 서쪽 벽 액자
       ...plinth(3, 3), ...plinth(7, 3, "#2b2b2b"), ...plinth(11, 3), ...plinth(15, 3, "#2b2b2b"),

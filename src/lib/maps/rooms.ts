@@ -16,7 +16,11 @@ export type WallLine = {
   a1: number;
   openings: WallLineOpening[];
   style?: WallStyle;
+  /** Which room's finish shows on each side: `dir` 1 is the +z/+x side of the plane. */
+  faces?: WallFace[];
 };
+
+export type WallFace = { a0: number; a1: number; dir: 1 | -1; style: WallStyle };
 
 export type WallStyle = { thickness: number; color: string; pattern?: Pattern; colors?: string[]; height?: number };
 
@@ -68,7 +72,8 @@ function roomWallLines(room: RoomDef): WallLine[] {
         height: o.kind === "window" ? o.height : undefined,
         leaf: o.kind === "door" ? o.leaf !== false : false,
       }));
-    return { ...line, openings, style };
+    const dir: 1 | -1 = side === "n" || side === "w" ? 1 : -1;
+    return { ...line, openings, style, faces: [{ a0: line.a0, a1: line.a1, dir, style }] };
   });
 }
 
@@ -114,6 +119,9 @@ export function mergeWallLines(lines: WallLine[]): WallLine[] {
           a0: piece.a0,
           a1: piece.a1,
           openings: line.openings.filter((o) => o.at >= piece.a0 - PLANE_EPS && o.at <= piece.a1 + PLANE_EPS),
+          faces: (line.faces ?? [])
+            .map((f) => ({ ...f, a0: Math.max(f.a0, piece.a0), a1: Math.min(f.a1, piece.a1) }))
+            .filter((f) => f.a1 - f.a0 > PLANE_EPS),
         });
       }
     }
@@ -123,7 +131,12 @@ export function mergeWallLines(lines: WallLine[]): WallLine[] {
     for (const line of sorted) {
       if (current !== null && lineHeight(current) === lineHeight(line) && line.a0 <= current.a1 + PLANE_EPS) {
         const open: WallLine = current;
-        current = { ...open, a1: Math.max(open.a1, line.a1), openings: [...open.openings, ...line.openings] };
+        current = {
+          ...open,
+          a1: Math.max(open.a1, line.a1),
+          openings: [...open.openings, ...line.openings],
+          faces: [...(open.faces ?? []), ...(line.faces ?? [])],
+        };
       } else {
         if (current) merged.push(current);
         current = { ...line, openings: [...line.openings] };
@@ -142,17 +155,19 @@ function wallBox(
   y1: number,
   role: BoxDef["role"],
   extra: Partial<BoxDef> = {},
+  style: WallStyle = line.style ?? DEFAULT_WALL,
+  offset = 0,
+  thickness = style.thickness,
 ): BoxDef {
-  const style = line.style ?? DEFAULT_WALL;
   const length = a1 - a0;
   const centre = (a0 + a1) / 2;
   const h = y1 - y0;
   return {
-    x: line.axis === "x" ? centre : line.plane,
-    z: line.axis === "z" ? centre : line.plane,
+    x: line.axis === "x" ? centre : line.plane + offset,
+    z: line.axis === "z" ? centre : line.plane + offset,
     y: y0 + h / 2,
-    w: line.axis === "x" ? length : style.thickness,
-    d: line.axis === "z" ? length : style.thickness,
+    w: line.axis === "x" ? length : thickness,
+    d: line.axis === "z" ? length : thickness,
     h,
     color: style.color,
     pattern: style.pattern,
@@ -163,19 +178,53 @@ function wallBox(
   };
 }
 
+const sameLook = (a: WallStyle, b: WallStyle) => a === b || (a.color === b.color && a.pattern === b.pattern);
+
+function faceAt(line: WallLine, dir: 1 | -1, a: number) {
+  return line.faces?.find((f) => f.dir === dir && f.a0 <= a + PLANE_EPS && f.a1 >= a - PLANE_EPS)?.style;
+}
+
+/**
+ * Solid wall between a0 and a1. Where the rooms on either side are finished differently,
+ * the wall is split lengthwise into two half-thickness slabs so each room sees its own finish.
+ */
+function solidWall(line: WallLine, a0: number, a1: number, y0: number, y1: number, role: BoxDef["role"]): BoxDef[] {
+  const cuts = [...new Set([a0, a1, ...(line.faces ?? []).flatMap((f) => [f.a0, f.a1]).filter((c) => c > a0 + PLANE_EPS && c < a1 - PLANE_EPS)])].sort((p, q) => p - q);
+  const runs: { a0: number; a1: number; plus?: WallStyle; minus?: WallStyle }[] = [];
+  for (let i = 0; i + 1 < cuts.length; i++) {
+    const mid = (cuts[i] + cuts[i + 1]) / 2;
+    const plus = faceAt(line, 1, mid);
+    const minus = faceAt(line, -1, mid);
+    const split = plus && minus && !sameLook(plus, minus);
+    const run = split ? { plus, minus } : { plus: plus ?? minus };
+    const prev = runs.at(-1);
+    if (prev && !prev.minus && !run.minus && prev.plus && run.plus && sameLook(prev.plus, run.plus)) prev.a1 = cuts[i + 1];
+    else runs.push({ a0: cuts[i], a1: cuts[i + 1], ...run });
+  }
+  const base = line.style ?? DEFAULT_WALL;
+  return runs.flatMap((run) => {
+    if (!run.minus) return [wallBox(line, run.a0, run.a1, y0, y1, role, {}, run.plus ? { ...run.plus, thickness: base.thickness } : base)];
+    const half = base.thickness / 2;
+    return [
+      wallBox(line, run.a0, run.a1, y0, y1, role, {}, run.plus!, half / 2, half),
+      wallBox(line, run.a0, run.a1, y0, y1, role, {}, run.minus, -half / 2, half),
+    ];
+  });
+}
+
 function emitLine(line: WallLine, ceiling: number, mapId: string, out: BuiltRooms) {
   const openings = [...line.openings].sort((a, b) => a.at - b.at);
   let cursor = line.a0;
   for (const opening of openings) {
     const o0 = Math.max(line.a0, opening.at - opening.width / 2);
     const o1 = Math.min(line.a1, opening.at + opening.width / 2);
-    if (o0 - cursor > MIN_SEGMENT) out.boxes.push(wallBox(line, cursor, o0, 0, ceiling, "wall"));
+    if (o0 - cursor > MIN_SEGMENT) out.boxes.push(...solidWall(line, cursor, o0, 0, ceiling, "wall"));
     if (opening.kind === "window") {
       const sill = opening.sill ?? 0.9;
       const top = Math.min(ceiling, sill + (opening.height ?? 1.2));
       // The sill is a partial wall by design; "trim" keeps the wall-height audit honest.
-      if (sill > MIN_SEGMENT) out.boxes.push(wallBox(line, o0, o1, 0, sill, "trim"));
-      if (ceiling - top > MIN_SEGMENT) out.boxes.push(wallBox(line, o0, o1, top, ceiling, "wall"));
+      if (sill > MIN_SEGMENT) out.boxes.push(...solidWall(line, o0, o1, 0, sill, "trim"));
+      if (ceiling - top > MIN_SEGMENT) out.boxes.push(...solidWall(line, o0, o1, top, ceiling, "wall"));
       out.boxes.push(
         wallBox(line, o0, o1, sill, top, "glass", {
           color: "#bfe3f5",
@@ -188,7 +237,7 @@ function emitLine(line: WallLine, ceiling: number, mapId: string, out: BuiltRoom
     } else if (opening.kind === "door") {
       // Header above the door frame, plus the leaf itself as a DoorDef.
       const frameTop = Math.min(ceiling - 0.05, 2.25);
-      if (ceiling - frameTop > MIN_SEGMENT) out.boxes.push(wallBox(line, o0, o1, frameTop, ceiling, "wall"));
+      if (ceiling - frameTop > MIN_SEGMENT) out.boxes.push(...solidWall(line, o0, o1, frameTop, ceiling, "wall"));
       if (opening.leaf) {
         const style = line.style ?? DEFAULT_WALL;
         out.doors.push({
@@ -204,12 +253,12 @@ function emitLine(line: WallLine, ceiling: number, mapId: string, out: BuiltRoom
       }
     } else if (opening.kind === "arch") {
       const archTop = Math.min(ceiling - 0.05, 2.4);
-      if (ceiling - archTop > MIN_SEGMENT) out.boxes.push(wallBox(line, o0, o1, archTop, ceiling, "wall"));
+      if (ceiling - archTop > MIN_SEGMENT) out.boxes.push(...solidWall(line, o0, o1, archTop, ceiling, "wall"));
     }
     // "gap": nothing at all.
     cursor = Math.max(cursor, o1);
   }
-  if (line.a1 - cursor > MIN_SEGMENT) out.boxes.push(wallBox(line, cursor, line.a1, 0, ceiling, "wall"));
+  if (line.a1 - cursor > MIN_SEGMENT) out.boxes.push(...solidWall(line, cursor, line.a1, 0, ceiling, "wall"));
 }
 
 function ceilingPanel(room: RoomDef, ceiling: number): BoxDef {

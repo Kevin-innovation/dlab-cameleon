@@ -58,6 +58,19 @@ describe("buildRooms", () => {
     expect(out.doors).toHaveLength(1);
   });
 
+  it("gives each room its own finish on a shared wall", () => {
+    const rooms = [
+      room({ id: "a", wall: { color: "#111111" } }),
+      room({ id: "b", x: 10, wall: { color: "#eeeeee" } }),
+    ];
+    const shared = buildRooms(rooms, CEIL, "test").boxes.filter((b) => fullWall(b) && Math.abs(b.x - 10) < 0.5 && b.d > b.w);
+    expect(shared).toHaveLength(2);
+    const [west, east] = [...shared].sort((p, q) => p.x - q.x);
+    expect(west.color).toBe("#111111");
+    expect(east.color).toBe("#eeeeee");
+    expect(west.x + west.w / 2).toBeCloseTo(east.x - east.w / 2, 5);
+  });
+
   it("adds a ceiling panel per room unless the room is open to the sky", () => {
     const out = buildRooms([room({ id: "a" }), room({ id: "b", x: 10, ceiling: { open: true } })], CEIL, "test");
     const panels = out.boxes.filter((b) => b.role === "ceiling");
