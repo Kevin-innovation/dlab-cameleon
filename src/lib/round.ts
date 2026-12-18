@@ -39,7 +39,7 @@ export function emptyRoom(): RoomState {
     system: [],
     phase: "lobby",
     mode: "normal",
-    mapId: "mansion",
+    mapId: "gallery",
     round: 0,
     phaseEndsAt: 0,
     hunterIds: [],

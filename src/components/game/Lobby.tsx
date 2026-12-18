@@ -7,6 +7,9 @@ import { getMap, MAPS } from "@/lib/maps";
 import type { Session } from "@/lib/session";
 import { MODE_NAMES, BODY_SCALE, type BodySize, type GameMap, type PlayerSnap, type RoomState } from "@/lib/types";
 
+/** The main map: listed first, full width. */
+const FEATURED = getMap("gallery");
+
 /** Default search time on large maps (over 3000 m², the gallery). */
 const LARGE_MAP_HUNT_SEC = 150;
 
@@ -367,7 +370,8 @@ export const Lobby = memo(function Lobby({
           </div>
           {host && (
             <div className="mt-1.5 grid grid-cols-3 gap-1" role="group" aria-label="맵 고르기">
-              {MAPS.map((m) => (
+              {/* The featured map spans the whole row, so the other six fill two full rows. */}
+              {[FEATURED, ...MAPS.filter((m) => m !== FEATURED)].map((m) => (
                 <button
                   key={m.id}
                   type="button"
@@ -375,9 +379,11 @@ export const Lobby = memo(function Lobby({
                   // The large gallery needs a longer search; bump the hunt only if it is shorter.
                   onClick={() => patch(m.w * m.d > 3000 && room.huntTime < LARGE_MAP_HUNT_SEC ? { mapId: m.id, huntTime: LARGE_MAP_HUNT_SEC } : { mapId: m.id })}
                   title={m.blurb}
-                  className={`${CHIP} min-h-9 truncate px-1 text-lb-meta font-bold`}
+                  className={`${CHIP} min-h-9 truncate px-1 text-lb-meta font-bold ${m === FEATURED ? "col-span-3 flex items-center justify-center gap-2" : ""}`}
                 >
+                  {m === FEATURED && <span className="rounded-full bg-black/25 px-1.5 text-lb-meta font-normal">대표</span>}
                   {m.name}
+                  {m === FEATURED && <span className="font-normal opacity-70">{m.w}×{m.d}m</span>}
                 </button>
               ))}
             </div>
