@@ -5,7 +5,7 @@ import { NEAR_MISS_POINTS, SCORE_HUNT_WIN, SCORE_SURVIVE, SCORE_TAG, TAUNT_BONUS
 import { hunterCountFor, isSearchRace } from "@/lib/round";
 import { getMap, MAPS } from "@/lib/maps";
 import type { Session } from "@/lib/session";
-import { MODE_NAMES, BODY_SCALE, type BodySize, type GameMap, type PlayerSnap, type RoomState } from "@/lib/types";
+import { MODE_DESCS, MODE_NAMES, BODY_SCALE, type BodySize, type GameMap, type PlayerSnap, type RoomState } from "@/lib/types";
 
 /** The main map: listed first, full width. */
 const FEATURED = getMap("gallery");
@@ -404,11 +404,11 @@ export const Lobby = memo(function Lobby({
                 <SelectRow
                   label="모드"
                   name="mode"
-                  title="기본: 발견되면 관전 · 감염: 발견되면 술래 합류"
                   value={room.mode}
                   options={Object.entries(MODE_NAMES).map(([value, label]) => ({ value, label }))}
                   onChange={(v) => patch({ mode: v as RoomState["mode"] })}
                 />
+                <p className="px-1 pb-1 text-lb-meta text-white/65">{MODE_DESCS[room.mode]}</p>
                 {practice && !race && (
                   <SelectRow
                     label="술래"
@@ -443,6 +443,8 @@ export const Lobby = memo(function Lobby({
               </details>
             </>
           ) : (
+            <>
+            <p className="pb-1 text-lb-meta text-white/65">{MODE_NAMES[room.mode]} · {MODE_DESCS[room.mode]}</p>
             <dl className="grid grid-cols-2 gap-x-3 gap-y-1">
               {summary.map(([label, value]) => (
                 <div key={label} className="flex min-w-0 items-baseline justify-between gap-2 border-b border-white/5 py-0.5">
@@ -451,6 +453,7 @@ export const Lobby = memo(function Lobby({
                 </div>
               ))}
             </dl>
+            </>
           )}
         </Section>
 
