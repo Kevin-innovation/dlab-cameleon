@@ -199,6 +199,8 @@ function makePart(id: BodyPart, geo: THREE.BufferGeometry, playerId: string): Pa
     map: texture,
     roughness: 0.72,
     metalness: 0.04,
+    envMap: glossEnv,
+    envMapIntensity: glossReflection(0.72),
     // Opaque unless ghosted: a permanently transparent body sorts against the scene each frame
     // and its outline flickers, which gives a hidden player away.
     transparent: false,
@@ -311,6 +313,41 @@ export function applyPaint(rig: CharacterRig, fill: string, blobs: PaintBlob[]) 
 }
 
 /** Surface finish of the painted body; matched by hunters against the sampled wall. */
+/**
+ * Environment reflection for a surface of this roughness: glossy finishes mirror the room, matte
+ * ones take none (so the reflection never brightens a room). Props and bodies share this curve,
+ * so a body painted to a prop's finish reflects exactly like it.
+ */
+let glossEnv: THREE.Texture | null = null;
+
+/**
+ * The shared reflection map. Assigned per material, not as scene.environment: three.js lets the
+ * scene's environmentIntensity override every material's own intensity, so matte could not opt out.
+ */
+export function setGlossEnv(texture: THREE.Texture | null) {
+  glossEnv = texture;
+}
+
+export function glossReflection(roughness: number) {
+  return Math.max(0, 0.55 - roughness) * 1.6;
+}
+
+/** Sets a Standard material's reflection from its roughness (traverse callback). */
+export function applyGloss(o: THREE.Object3D) {
+  const mesh = o as THREE.Mesh;
+  if (!mesh.isMesh) return;
+  for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+    if ((m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+      const mat = m as THREE.MeshStandardMaterial;
+      if (mat.envMap !== glossEnv) {
+        mat.envMap = glossEnv;
+        mat.needsUpdate = true;
+      }
+      mat.envMapIntensity = glossReflection(mat.roughness);
+    }
+  }
+}
+
 export function applyFinish(rig: CharacterRig, roughness: number) {
   const next = Math.max(0, Math.min(1, roughness));
   if (Math.abs(rig.roughness - next) < 0.01) return;
@@ -319,6 +356,7 @@ export function applyFinish(rig: CharacterRig, roughness: number) {
     const mat = part.mesh.material as THREE.MeshStandardMaterial;
     mat.roughness = 0.15 + next * 0.8;
     mat.metalness = (1 - next) * 0.25;
+    mat.envMapIntensity = glossReflection(mat.roughness);
   }
 }
 

@@ -57,6 +57,9 @@ const joinByCode = async (page, code) => {
     check("guest sees host + self", bNames.length === 2 && bNames.some((n) => n.includes("방장A")) && bNames.some((n) => n.includes("손님B")), bNames.join(" | "));
     check("guest sees crown on host", bNames.some((n) => n.includes("👑") && n.includes("방장A")));
     check("host sees 2/4", (await names(a)).length === 2);
+    // Only the host gets rule steppers and kick buttons; the guest reads a summary.
+    check("guest sees read-only rules summary", !!(await b.$("aside dl")) && !(await b.$('aside button[aria-label="수색 시간 늘리기"]')));
+    check("kick button only for host", !!(await a.$('button[aria-label="손님B 강퇴"]')) && !(await b.$('button[aria-label$="강퇴"]')));
 
     // Both players request the same closed door before the update reaches the other tab.
     const door = await a.evaluate(() => window.__camelonWorld.map.doors[0]);
@@ -75,8 +78,7 @@ const joinByCode = async (page, code) => {
     const c = await open(browser, "손님C");
     await c.waitForSelector(`text=${roomName}`, { timeout: 30000 });
     await c.click(`article:has-text("${roomName}") button:has-text("입장")`);
-    await inLobby(c);
-    await sleep(2500);
+    await a.waitForFunction(() => document.querySelectorAll('aside ul[aria-label="참가자"] li').length === 3, null, { timeout: 40000 }).catch(() => {});
     check("list join → 3 players", (await names(a)).length === 3, (await names(a)).join(" | "));
 
     // 4. Host kicks C; C lands on home with the kick notice.
@@ -88,9 +90,15 @@ const joinByCode = async (page, code) => {
 
     // 5. Round with a late joiner: D enters during hide and must spectate.
     for (const p of [a, b]) await p.click('aside button:has-text("준비")');
-    await a.fill("input[name=prepareTime]", "3");
-    await a.fill("input[name=hideTime]", "30");
-    await a.fill("input[name=huntTime]", "60");
+    // Rule steppers (P5): walk hide/hunt down to their minimum through the real buttons.
+    for (const label of ["위장 시간", "수색 시간"]) {
+      const minus = `aside button[aria-label="${label} 줄이기"]`;
+      while (await a.$(`${minus}:not([disabled])`)) await a.click(minus);
+    }
+    await a.evaluate(() => window.__camelonSession.patchRoom({ prepareTime: 3 }));
+    await sleep(800);
+    const timing = await b.evaluate(() => { const r = window.__camelonSession.getRoom(); return [r.prepareTime, r.hideTime, r.huntTime]; });
+    check("stepper settings reach the guest", timing.join() === "3,30,60", timing.join());
     await a.waitForSelector("button:has-text('라운드 시작'):not([disabled])", { timeout: 20000 });
     await a.click("button:has-text('라운드 시작')");
     await b.waitForFunction(() => window.__camelonSession.getRoom().phase === "hide");
@@ -119,6 +127,15 @@ const joinByCode = async (page, code) => {
     check("late joiner spectates", spectating);
     const hunting = await b.waitForSelector("text=수색 중", { timeout: 40000 }).then(() => true).catch(() => false);
     check("guest reaches hunt phase", hunting);
+    // A shot at nothing stuns the hunter (P1 miss stun), synced to the other client.
+    const hunterPage = await a.evaluate(() => window.__camelonSession.getRoom().hunterIds.includes(window.__camelonSession.myId())) ? a : b;
+    const hunterId = await hunterPage.evaluate(() => window.__camelonSession.myId());
+    await hunterPage.evaluate(() => window.__camelonSession.callShot("", undefined, 1));
+    const otherPage = hunterPage === a ? b : a;
+    const stunned = await otherPage.waitForFunction((id) => {
+      const s = window.__camelonSession; return (s.getRoom().stuns?.[id] ?? 0) > s.serverNow();
+    }, hunterId, { timeout: 8000 }).then(() => true).catch(() => false);
+    check("missed shot stuns the hunter on both clients", stunned);
 
     // 6. Host leaves mid-round: the room survives and someone else becomes host.
     await a.evaluate(() => window.__camelonSession?.leave());
@@ -142,6 +159,9 @@ const joinByCode = async (page, code) => {
     check("listing removed after last player leaves", !listed);
   } catch (err) {
     check("script", false, err.message.slice(0, 200));
+    if (process.env.QA_SHOTS) {
+      for (const [i, pg] of browser.contexts().flatMap((c) => c.pages()).entries()) await pg.screenshot({ path: `${process.env.QA_SHOTS}/fail-${i}.png` }).catch(() => {});
+    }
   }
   await browser.close();
   const failed = results.filter((r) => !r.ok).length;
