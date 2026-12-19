@@ -45,6 +45,16 @@ export type RouletteState = {
 };
 
 /**
+ * The room as players may see it: until the roulette announces the hunter, nobody is one.
+ * `hunterIds` is already decided when the spin starts, so anything drawn from the raw room
+ * (visor, visibility, role labels) would give the answer away.
+ */
+export function publicRoom(room: RoomState, now: number): RoomState {
+  if (room.phase !== "prepare" || room.hunterIds.length === 0) return room;
+  return rouletteState(room, now).stage === "settled" ? room : { ...room, hunterIds: [] };
+}
+
+/**
  * Deterministic "who is it" roulette for the prepare phase. Every client derives the
  * same frame from the room clock, so the reveal is synchronised without extra state.
  */

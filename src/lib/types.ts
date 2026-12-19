@@ -218,6 +218,9 @@ export type RoomState = {
   round: number;
   phaseEndsAt: number;
   hunterIds: string[];
+  /** Times each player was drawn as the first hunters of a round, and who it was last (survive the lobby). */
+  hunterTurns?: Record<string, number>;
+  lastHunterIds?: string[];
   hunterMode: HunterMode;
   hunterPlayerId?: string;
   caughtIds: string[];

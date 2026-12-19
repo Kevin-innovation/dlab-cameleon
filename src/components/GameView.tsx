@@ -50,7 +50,7 @@ import {
   tickRoom,
   processFire,
 } from "@/lib/round";
-import { gatherPositions } from "@/lib/gather";
+import { gatherPositions, publicRoom } from "@/lib/gather";
 import { accrueMissed, isCloseTaunt, settleTaunts, stepNearMiss, type NearMissEntry } from "@/lib/missed";
 import { hudSignature, snapsFrom, withLeaveGrace, type Session } from "@/lib/session";
 import { debugBrains, resetSoloBots, tickSoloBots } from "@/lib/ai";
@@ -1330,7 +1330,10 @@ export function GameView({
   useRoomDirectorySync(session, hud, people.length);
 
   const me = people.find((p) => p.id === session.myId());
-  const myRole = me ? roleOf(hud, me.id) : "spectator";
+  // While the roulette spins nobody is the hunter yet, not even in my own HUD.
+  const shownRoom = publicRoom(hud, nowTick);
+  const drawing = shownRoom !== hud;
+  const myRole = me ? roleOf(shownRoom, me.id) : "spectator";
   const canTaunt = hud.phase === "hunt" && myRole !== "hunter" && isParticipant(hud, me?.id ?? "");
   const canWatch =
     !!me && !(isSearchRace(hud) && hud.phase === "hide") &&
@@ -1663,6 +1666,8 @@ export function GameView({
             <div className="font-display text-lg leading-none">
               {hud.phase === "lobby"
                 ? me?.name
+                : drawing
+                  ? "추첨 중"
                 : myRole === "hunter"
                   ? "술래"
                   : myRole === "hider"
@@ -1685,7 +1690,7 @@ export function GameView({
 
         <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
           현재 상태: {phaseAnnouncement}
-          {myRole === "hunter" ? " · 술래" : myRole === "hider" ? " · 카멜레온" : " · 관전"}
+          {drawing ? " · 술래 추첨 중" : myRole === "hunter" ? " · 술래" : myRole === "hider" ? " · 카멜레온" : " · 관전"}
         </div>
 
         {hud.phase === "hunt" && myRole === "hunter" && me && (
@@ -2161,7 +2166,7 @@ export function GameView({
 
       {tabOpen && (
         <ScoreTab
-          room={hud}
+          room={shownRoom}
           people={people}
           myId={session.myId()}
         />
@@ -2601,9 +2606,12 @@ function cyclePose(session: Session, world: GameWorld, dir: number) {
   applyPosePick(session, world, next.id);
 }
 
-/** This player's body type: the lobby pick, if the host allows cubes. Hunters stay human (they hold the gun). */
+/**
+ * This player's body type: the lobby pick, if the host allows cubes. Hunters stay human (they hold
+ * the gun), but only from the hide phase on: changing body during the roulette would give them away.
+ */
 function myShape(session: Session, room: RoomState): BodyShape {
-  return room.allowCube !== false && session.me().get("shape") === "cube" && !isHunter(room, session.myId()) ? "cube" : "human";
+  return room.allowCube !== false && session.me().get("shape") === "cube" && (room.phase === "prepare" || !isHunter(room, session.myId())) ? "cube" : "human";
 }
 
 function posesFor(shape: BodyShape) {

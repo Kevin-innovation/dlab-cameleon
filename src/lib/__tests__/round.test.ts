@@ -180,6 +180,24 @@ describe("canStartRound", () => {
 });
 
 describe("beginRound", () => {
+  it("shares the hunter role evenly across lobbies and never twice in a row", () => {
+    for (const ids of [["a", "b"], ["a", "b", "c"], ["a", "b", "c", "d", "e"]]) {
+      let room = emptyRoom();
+      const drawn: string[] = [];
+      for (let i = 0; i < ids.length * 4; i++) {
+        const started = beginRound(sanitizeRoom(room), ids, NOW);
+        drawn.push(started.hunterIds[0]);
+        // The real way back to the lobby, which clears hunterIds.
+        room = tickRoom({ ...started, phase: "result", phaseEndsAt: NOW }, ids.map((id) => snap(id)), NOW);
+        expect(room.phase).toBe("lobby");
+      }
+      for (const id of ids) expect(drawn.filter((d) => d === id)).toHaveLength(4);
+      for (let i = 1; i < drawn.length; i++) expect(drawn[i]).not.toBe(drawn[i - 1]);
+      // A newcomer is level with the others, not owed four turns.
+      expect(beginRound(room, [...ids, "late"], NOW).hunterTurns?.late).toBeGreaterThanOrEqual(4);
+    }
+  });
+
   it("does nothing with fewer than two players", () => {
     const room = emptyRoom();
     expect(beginRound(room, ["a"], NOW)).toBe(room);
