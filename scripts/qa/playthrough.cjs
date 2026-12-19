@@ -12,7 +12,7 @@ const { chromium } = require("playwright");
 
 const BASE = process.argv[2] || "http://localhost:4881";
 const mapArg = process.argv.find((a) => a.startsWith("--maps="));
-const MAPS = mapArg ? mapArg.slice(7).split(",") : ["저택", "농장", "하수도", "백룸", "서관", "세탁소"];
+const MAPS = mapArg ? mapArg.slice(7).split(",") : ["저택", "농장", "하수도", "백룸", "공장", "세탁소"];
 const POSE_KEYS = { stand: "1", crouch: "2", sit: "3", lie: "4", stretch: "5", ball: "6", stick: "7", lean: "8", huddle: "9", spread: "0", upside: "Minus" };
 const findings = [];
 const note = (level, text) => {

@@ -474,17 +474,106 @@ const backrooms: GameMap = {
   ],
 };
 
-const westWing: GameMap = {
-  ...backrooms,
-  id: "west-wing",
-  name: "서관",
-  blurb: "2~4인용 백룸. 복사실과 문서고를 잇는 짧은 순환로입니다.",
+const barrel = (x: number, z: number, color = "#b03a2e", size = 1.3): BoxDef =>
+  B(x, z, size, size, color, { h: 1.2, collide: true, prop: "barrel", shape: "cylinder" });
+const PLANT_WALL = { color: "#cdd3cf", pattern: "bricks" as Pattern, colors: ["#cdd3cf", "#b7beba"], thickness: 0.34 };
+const PAINT_WALL = { color: "#f0ecdf", pattern: "tiles" as Pattern, colors: ["#f0ecdf", "#dcd7c8"], thickness: 0.34 };
+const DEPOT_WALL = { color: "#a3a8a6", pattern: "bricks" as Pattern, colors: ["#a3a8a6", "#8f9593"], thickness: 0.34 };
+const CARDBOARD = "#c9a06c", STEEL = "#7d98ab", ORANGE = "#c4622d", YELLOW = "#d3a52b", GREEN = "#6a9f76";
+const HAZARD = ["#d3a52b", "#2b2b2b"];
+
+/** Parts box, exactly the size of the cube body (the renderer rounds both corners alike). */
+const PARTS_BOX = 0.9;
+/** Box spacing in a row: a skipped box leaves a slot the cube body fits into, evenly spaced. */
+const PARTS_PITCH = 1.15;
+
+/** A row of stacked parts boxes along x. `heights` counts boxes per column; 0 leaves an empty slot. */
+function partsRow(x: number, z: number, heights: number[], colors: string[], y = 0): BoxDef[] {
+  return heights.flatMap((count, col) => Array.from({ length: count }, (_, level) =>
+    B(x + col * PARTS_PITCH, z, PARTS_BOX, PARTS_BOX, colors[(col + level) % colors.length], { y: y + level * PARTS_BOX, h: PARTS_BOX, collide: true })));
+}
+
+/**
+ * 공장(34×26m, 2~4인용): 조립장·도색실·통로·자재 창고(어둠)·출하장이 고리로 이어진다.
+ * 부품 상자는 큐브 체형과 크기가 같고 줄마다 빈칸이 있어, 큐브는 빈칸이나 상자 위를 채우고
+ * 사람 체형은 기계·기둥·가림판에 붙어 숨는다. 상자 위에는 장식을 올리지 않는다.
+ */
+const factory: GameMap = {
+  id: "factory",
+  name: "공장",
+  blurb: "2~4인용. 부품 상자 사이 빈칸에 큐브로 끼어들거나 기계에 붙어 숨으세요.",
   difficulty: "보통",
-  w: 20,
-  rooms: backrooms.rooms!.filter((r) => r.x < 20),
-  boxes: backrooms.boxes.filter((b) => b.x < 20),
-  spawns: [...backrooms.spawns.slice(0, 4), { x: 4, z: 14 }, { x: 10, z: 20 }, { x: 18, z: 28 }, { x: 13, z: 38 }],
-  hunterSpawns: [{ x: 18, z: 6 }, { x: 18, z: 4 }, { x: 18, z: 8 }],
+  kind: "indoor",
+  lighting: "fluorescent",
+  ceilingStyle: "concrete",
+  w: 34,
+  d: 26,
+  ceiling: 4,
+  fog: "#6f7672",
+  floor: "#c9c8bf",
+  floorPattern: "tiles",
+  rooms: [
+    { id: "assembly", x: 0, z: 0, w: 20, d: 15, wall: PLANT_WALL, light: 0.85,
+      openings: [{ kind: "arch", side: "s", at: 4, width: 2.6 }, { kind: "door", side: "s", at: 18, width: 1.8 }],
+      ceiling: { style: "concrete", fixtures: fluorescentGrid({ x: 0, z: 0, w: 20, d: 15 }, 7) } },
+    { id: "paint", x: 20, z: 0, w: 14, d: 12, wall: PAINT_WALL, light: 0.7,
+      openings: [{ kind: "arch", side: "w", at: 4, width: 3 }, { kind: "arch", side: "s", at: 10, width: 2.6 }],
+      ceiling: { style: "concrete", fixtures: fluorescentGrid({ x: 20, z: 0, w: 14, d: 12 }, 7) } },
+    { id: "passage", x: 20, z: 12, w: 14, d: 3, wall: PLANT_WALL, light: 0.4,
+      openings: [{ kind: "arch", side: "w", at: 1.5, width: 2 }, { kind: "arch", side: "s", at: 4, width: 2.6 }],
+      ceiling: { style: "concrete", fixtures: [{ x: 27, z: 13.5, kind: "fluorescent" }] } },
+    { id: "parts", x: 0, z: 15, w: 16, d: 11, wall: DEPOT_WALL, light: 0.2,
+      openings: [{ kind: "arch", side: "e", at: 6, width: 2.4 }],
+      ceiling: { style: "concrete", fixtures: [{ x: 4, z: 20.5, kind: "spot" }, { x: 12, z: 20.5, kind: "spot", on: false }] } },
+    { id: "shipping", x: 16, z: 15, w: 18, d: 11, wall: DEPOT_WALL, light: 0.6,
+      ceiling: { style: "concrete", fixtures: [{ x: 20, z: 20.5, kind: "pendant" }, { x: 30, z: 20.5, kind: "pendant" }] } },
+  ],
+  doors: [],
+  gather: { x: 16.5, z: 6 },
+  hunterSpawns: [{ x: 18.2, z: 24.2 }, { x: 19.6, z: 24.2 }, { x: 18.2, z: 22.8 }],
+  spawns: [
+    { x: 2, z: 2.6 }, { x: 9, z: 12 }, { x: 22, z: 1.8 }, { x: 31.5, z: 10 },
+    { x: 7.5, z: 20.4 }, { x: 13.5, z: 19.6 }, { x: 24.4, z: 17 }, { x: 31.5, z: 24.4 },
+  ],
+  boxes: [
+    // 조립장: 컨베이어 두 줄(위에도 빈칸), 가운데 프레스, 기둥, 벽가 부품 상자
+    ...[3.5, 9.5].map((z) => B(4, z, 8, 1.1, "#3b4046", { h: 0.5, collide: true, pattern: "stripes", colors: ["#3b4046", "#2d3136"] })),
+    ...partsRow(4.6, 3.6, [1, 0, 1, 1, 0, 1], [STEEL, CARDBOARD], 0.5),
+    ...partsRow(4.6, 9.6, [1, 1, 0, 1, 0, 1], [ORANGE, STEEL], 0.5),
+    B(6.5, 6.3, 3.2, 1.5, "#93ab9c", { h: 2.2, collide: true, pattern: "dots", colors: ["#93ab9c", "#76907f"] }),
+    B(14.2, 1.2, 2.2, 1.6, STEEL, { h: 2.2, collide: true, pattern: "check", colors: [STEEL, "#66808f"] }),
+    B(14.2, 9, 2.2, 2, "#93ab9c", { h: 2.2, collide: true, pattern: "dots", colors: ["#93ab9c", "#76907f"] }),
+    B(13, 6.2, 0.8, 0.8, YELLOW, { h: 4, collide: true, shape: "cylinder", pattern: "stripes", colors: HAZARD }),
+    B(0.35, 6, 0.7, 3, STEEL, { h: 2, collide: true, pattern: "stripes", colors: [STEEL, "#66808f"] }),
+    ...partsRow(5, 0.58, [1, 1, 0, 1, 2, 0, 1], [CARDBOARD, ORANGE, STEEL]),
+    ...partsRow(0.4, 13.6, [2, 1], [CARDBOARD, STEEL]),
+    ...partsRow(9.5, 13.6, [1, 0, 1, 2], [STEEL, CARDBOARD]),
+    // 도색실: 색색의 상자 묶음, 위험 줄무늬 가림판, 도료 탱크와 드럼
+    ...partsRow(25, 2.6, [1, 1, 0], [ORANGE, YELLOW, GREEN]), ...partsRow(25, 3.75, [1, 0, 1], [GREEN, STEEL, ORANGE]),
+    ...partsRow(29.6, 6, [0, 1, 1], [YELLOW, GREEN, ORANGE]), ...partsRow(29.6, 7.15, [1, 1, 0], [STEEL, YELLOW]),
+    B(23.4, 6.8, 0.3, 4, YELLOW, { h: 2.4, collide: true, pattern: "stripes", colors: HAZARD }),
+    B(28.6, 0.6, 0.3, 3.6, "#e6e2d6", { h: 2.4, collide: true, pattern: "graffiti", colors: ["#e6e2d6", ORANGE, STEEL, GREEN] }),
+    B(31.8, 1, 1.6, 1.6, GREEN, { h: 2.4, collide: true, shape: "cylinder" }),
+    barrel(20.6, 10.2, ORANGE, 1.2), barrel(22, 10.3, GREEN, 1.2),
+    ...partsRow(24.4, 10.7, [1, 1, 0], [YELLOW, ORANGE]),
+    // 통로
+    B(27, 14.2, 1.8, 0.55, STEEL, { h: 1.9, collide: true, pattern: "stripes", colors: [STEEL, "#66808f"] }),
+    ...partsRow(32.7, 12.5, [1], [CARDBOARD]),
+    // 자재 창고(어둠): 높낮이가 다른 상자 줄과 선반
+    ...partsRow(1.6, 17.8, [2, 1, 0, 2, 2], [CARDBOARD, "#b48a55"]),
+    B(9, 17.9, 4, 0.7, "#5a5f64", { h: 2.2, collide: true, pattern: "books", colors: ["#5a5f64", CARDBOARD] }),
+    ...partsRow(3.4, 21.9, [1, 2, 0, 1, 2, 0, 1], [CARDBOARD, STEEL, "#b48a55"]),
+    ...partsRow(0.58, 24.5, [1, 0, 2, 1], [STEEL, CARDBOARD]),
+    ...partsRow(9, 24.5, [2, 1, 0, 1, 2], [CARDBOARD, "#b48a55", ORANGE]),
+    // 출하장: 출고 대기 상자 묶음, 가림판, 지게차 크기 장비, 포장 비닐 롤, 셔터
+    ...partsRow(20.4, 18.6, [1, 2, 0], [CARDBOARD, STEEL]), ...partsRow(20.4, 19.75, [0, 1, 1], [CARDBOARD, ORANGE]),
+    ...partsRow(27.6, 18.6, [2, 0, 1], [CARDBOARD, GREEN]), ...partsRow(27.6, 19.75, [1, 1, 0], [STEEL, CARDBOARD]),
+    ...partsRow(21.8, 24.4, [1, 0, 1, 2], [CARDBOARD, "#b48a55"]),
+    B(25.6, 19.4, 0.3, 3.4, YELLOW, { h: 2.4, collide: true, pattern: "stripes", colors: HAZARD }),
+    B(27.8, 22.4, 2.4, 1.3, ORANGE, { h: 1.9, collide: true, pattern: "check", colors: [ORANGE, "#a65226"] }),
+    ...[0, 1.2].map((dx) => B(31.2 + dx, 15.6, 1, 1, "#d7dde0", { h: 1.6, collide: true, shape: "cylinder" })),
+    ...[20, 27].map((x) => ({ ...B(x, 25.74, 4.5, 0.06, "#8b9299", { h: 3, collide: false, pattern: "stripes", colors: ["#8b9299", "#757c83"] }), role: "trim" as const })),
+  ],
 };
 
 const laundry: GameMap = {
@@ -651,8 +740,6 @@ const chair = (x: number, z: number, color = "#8c7742"): BoxDef =>
   B(x, z, 1.4, 0.9, color, { h: 0.95, collide: true, prop: "chair", pattern: "wood" });
 const cabinet = (x: number, z: number, color = "#5a5a5a"): BoxDef =>
   B(x, z, 0.9, 0.6, color, { h: 1.5, collide: true });
-const barrel = (x: number, z: number, color = "#b03a2e", size = 1.3): BoxDef =>
-  B(x, z, size, size, color, { h: 1.2, collide: true, prop: "barrel", shape: "cylinder" });
 
 /**
  * Extra cover for the larger (harder) arenas, placed in arena coordinates after the
@@ -661,7 +748,6 @@ const barrel = (x: number, z: number, color = "#b03a2e", size = 1.3): BoxDef =>
  * `droppedExtraCover` lets the audit script report them.
  */
 function extraCover(map: GameMap): BoxDef[] {
-  if (map.id === "west-wing") return extraCover(backrooms).filter((b) => b.x < 20);
   if (map.id === "gallery") {
     /**
      * 0.9m plinth, the same size as the cube body. Every other one carries a bust, so a bare
@@ -1158,7 +1244,7 @@ function withRooms(map: GameMap): GameMap {
 }
 
 /** Every map is authored as rooms at its final size; cover is validated on top of the built walls. */
-export const MAPS: GameMap[] = [mansion, farm, sewer, backrooms, westWing, laundry, gallery].map((m) => clearSpawns(withExtraCover(withRooms(m))));
+export const MAPS: GameMap[] = [mansion, farm, sewer, backrooms, factory, laundry, gallery].map((m) => clearSpawns(withExtraCover(withRooms(m))));
 
 export const DOOR_OPEN_ANGLE = 1.84;
 
