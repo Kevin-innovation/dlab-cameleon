@@ -28,6 +28,8 @@ export const PLAYER_RADIUS = 0.32;
 export const LOOK_SENS = 0.003;
 export const TAG_RANGE = 8;
 export const SHOT_COOLDOWN = 900;
+/** Shotgun: half-angle of the pellet cone (degrees). About 12cm wide of the aim at 2m, 49cm at TAG_RANGE. */
+export const SHOT_SPREAD_DEG = 3.5;
 /** A miss on a still target freezes the hunter (host option, seconds). Running targets stay free. */
 export const DEFAULT_MISS_PENALTY_SEC = 2.5;
 export const MISS_PENALTY_MAX_SEC = 5;

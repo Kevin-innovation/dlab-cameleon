@@ -64,20 +64,20 @@ export function playCue(ctx: AudioContext | undefined, cue: Cue, opts: CueOption
   const level = distanceGain(opts.distance);
 
   if (cue === "shot") {
-    // Paint gun: a filtered noise crack over a short low thump.
+    // Paint shotgun: a wide noise blast over a heavy low thump.
     const src = ctx.createBufferSource();
     src.buffer = noiseBuffer(ctx);
     const band = ctx.createBiquadFilter();
     band.type = "bandpass";
-    band.frequency.value = 1800;
-    band.Q.value = 0.8;
+    band.frequency.value = 1100;
+    band.Q.value = 0.5;
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.22 * level, start);
-    g.gain.exponentialRampToValueAtTime(0.0001, start + 0.14);
+    g.gain.exponentialRampToValueAtTime(0.0001, start + 0.28);
     src.connect(band).connect(g).connect(out);
     src.start(start);
-    src.stop(start + 0.16);
-    tone(ctx, out, { f: 140, f2: 55, at: 0, len: 0.12, type: "sine", vol: 0.18 * level }, start);
+    src.stop(start + 0.3);
+    tone(ctx, out, { f: 120, f2: 40, at: 0, len: 0.22, type: "sine", vol: 0.26 * level }, start);
     return;
   }
   for (const note of NOTES[cue]) tone(ctx, out, { ...note, vol: note.vol * level }, start);
