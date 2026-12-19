@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ceilingAt } from "../ceiling";
-import { gatherPositions, rouletteState } from "../gather";
+import { gatherPositions, publicRoom, rouletteState } from "../gather";
 import { emptyRoom } from "../round";
 import type { GameMap } from "../types";
 
@@ -99,4 +99,15 @@ describe("ceilingAt", () => {
     expect(ceilingAt(m, 25, 25)).toBe(Number.POSITIVE_INFINITY);
     expect(ceilingAt({ ...map, rooms: [] }, 1, 1)).toBe(3);
   });
+});
+
+it("hides the hunter from the public room until the roulette announces them", () => {
+  const room = { ...emptyRoom(), phase: "prepare" as const, prepareTime: 5, phaseEndsAt: 5000, participantIds: ["a", "b"], hunterIds: ["b"] };
+  for (let now = 0; now <= 5000; now += 50) {
+    const announced = rouletteState(room, now).stage === "settled";
+    expect(publicRoom(room, now).hunterIds).toEqual(announced ? ["b"] : []);
+  }
+  expect(publicRoom(room, 0).hunterIds).toEqual([]);
+  expect(publicRoom(room, 4999).hunterIds).toEqual(["b"]);
+  expect(publicRoom({ ...room, phase: "hide" }, 0).hunterIds).toEqual(["b"]);
 });

@@ -165,6 +165,8 @@ export function sanitizeRoom(input: RoomState): RoomState {
     round: Math.floor(bounded(source.round, defaults.round, 0, 999999)),
     phaseEndsAt: bounded(source.phaseEndsAt, defaults.phaseEndsAt, 0, Number.MAX_SAFE_INTEGER),
     hunterIds: safeIds(source.hunterIds, 3),
+    hunterTurns: source.hunterTurns && typeof source.hunterTurns === "object" ? source.hunterTurns : undefined,
+    lastHunterIds: safeIds(source.lastHunterIds, 3),
     hunterPlayerId: typeof source.hunterPlayerId === "string" ? source.hunterPlayerId.slice(0, 80) : undefined,
     caughtIds: safeIds(source.caughtIds, 8),
     roundStartScores: source.roundStartScores && typeof source.roundStartScores === "object" ? source.roundStartScores : undefined,
@@ -266,16 +268,19 @@ export function beginRound(
   if (playerIds.length < 2) return prev;
   const ids = shuffle(playerIds);
   const hc = hunterCountFor(ids.length, prev.hunterCount || 1);
-  // Avoid consecutive turns as seeker when the lobby has enough replacements.
-  const fresh = ids.filter((id) => !prev.hunterIds.includes(id));
-  let hunterIds = fresh.length >= hc ? fresh.slice(0, hc) : ids.slice(0, hc);
+  // Fair draw: fewest turns first, then whoever did not hunt last round, then the shuffle.
+  // A newcomer starts level with the least-drawn player instead of catching up on missed rounds.
+  const known = ids.flatMap((id) => prev.hunterTurns?.[id] ?? []);
+  const floor = known.length ? Math.min(...known) : 0;
+  const turns = (id: string) => prev.hunterTurns?.[id] ?? floor;
+  const last = (id: string) => Number(prev.lastHunterIds?.includes(id) ?? false);
+  const draw = [...ids].sort((a, b) => turns(a) - turns(b) || last(a) - last(b));
+  let hunterIds = draw.slice(0, hc);
   const fixedHunter = prev.hunterPlayerId && playerIds.includes(prev.hunterPlayerId) ? prev.hunterPlayerId : undefined;
   if (fixedHunter && prev.hunterMode === "human") {
     hunterIds = [fixedHunter, ...ids.filter((id) => id !== fixedHunter)].slice(0, hc);
   } else if (fixedHunter && prev.hunterMode === "ai") {
-    const candidates = ids.filter((id) => id !== fixedHunter);
-    const rested = candidates.filter((id) => !prev.hunterIds.includes(id));
-    hunterIds = (rested.length >= hc ? rested : candidates).slice(0, hc);
+    hunterIds = draw.filter((id) => id !== fixedHunter).slice(0, hc);
     if (hunterIds.length < hc) hunterIds.push(fixedHunter);
   }
   const scores = { ...prev.scores };
@@ -295,6 +300,11 @@ export function beginRound(
     roundStartScores: scores,
     phaseEndsAt: now + (prev.prepareTime || DEFAULT_PREPARE) * 1000,
     hunterIds: isSearchRace(prev) ? [] : hunterIds,
+    // Free-for-all modes draw nobody, so they leave the turn record alone.
+    ...(isSearchRace(prev) ? {} : {
+      hunterTurns: Object.fromEntries(ids.map((id) => [id, turns(id) + Number(hunterIds.includes(id))])),
+      lastHunterIds: hunterIds,
+    }),
     participantIds: ids,
     caughtIds: [],
     missed: {},

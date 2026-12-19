@@ -6,6 +6,7 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { FOOTPRINT_EVERY_MS, FOOTPRINT_FADE_MS, GRAVITY, JUMP_SPEED, LOOK_SENS, PAINT_SPEED, PLAYER_SPEED, RUN_SPEED, SNEAK_SPEED, WHITE } from "../config";
 import { BOX_COLLIDE_OUTSET, DOOR_OPEN_ANGLE, doorColliders, getMap, mapColliders } from "../maps";
 import type { BodyPart, BoxDef, Collider, DoorDef, GameMap, PaintBlob, PlayerSnap, Pose, PropKind, RoomState } from "../types";
+import { publicRoom } from "../gather";
 import { isSearchRace, hiderAlive, isGhost, isHunter } from "../round";
 import { BODY_PARTS, BODY_SCALE, effectiveBodySize, isCubePose, type BodySize } from "../types";
 import { PAINT_GRID, quantizeRgb, type PartCells } from "../camouflage";
@@ -1387,7 +1388,7 @@ export class GameWorld {
   syncPlayers(
     snaps: PlayerSnap[],
     myId: string,
-    room: RoomState,
+    liveRoom: RoomState,
     /** `now` is the shared room clock; room timestamps (lastTag.at) live on it. */
     opts: { hideLocal?: boolean; localMoving?: boolean; dt?: number; now?: number } = {},
   ) {
@@ -1395,6 +1396,7 @@ export class GameWorld {
     const self = snaps.find((p) => p.id === myId);
     const dt = opts.dt ?? 0.016;
     const now = opts.now ?? Date.now();
+    const room = publicRoom(liveRoom, now);
     const reviewing = room.phase === "reveal";
     // Only a live hunter reads footprints; everyone else (hiders, ghosts) sees a clean floor.
     const trailView = room.phase === "hunt" && isHunter(room, myId) && !isGhost(room, myId);
@@ -2731,10 +2733,11 @@ function canSee(room: RoomState, self: PlayerSnap | undefined, other: PlayerSnap
   if (other.id === self.id) return true;
   if (other.id === "copy:" + self.id) return !isSearchRace(room);
   if (isSearchRace(room) && room.phase === "hide") return false;
-  if (room.phase === "lobby" || room.phase === "reveal" || room.phase === "result") return true;
+  // Everyone stands on the roulette ring together; the hunter only drops out of sight once hiding starts.
+  if (room.phase === "lobby" || room.phase === "prepare" || room.phase === "reveal" || room.phase === "result") return true;
   if (isGhost(room, other.id)) return true;
   if (isHunter(room, self.id) || !hiderAlive(room, self.id)) return true;
-  if (room.phase === "prepare" || room.phase === "hide") return !isHunter(room, other.id);
+  if (room.phase === "hide") return !isHunter(room, other.id);
   if (isHunter(room, other.id)) return true;
   if (room.mode === "normal" && room.caughtIds.includes(other.id)) return true;
   return false;
