@@ -3,7 +3,7 @@ import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.j
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import { FOOTPRINT_EVERY_MS, FOOTPRINT_FADE_MS, GRAVITY, JUMP_SPEED, LOOK_SENS, PAINT_SPEED, PLAYER_SPEED, RUN_SPEED, SNEAK_SPEED, WHITE } from "../config";
+import { FOOTPRINT_EVERY_MS, FOOTPRINT_FADE_MS, GRAVITY, JUMP_SPEED, LOOK_SENS, PAINT_SPEED, PLAYER_SPEED, RUN_SPEED, SHOT_SPREAD_DEG, SNEAK_SPEED, TAG_RANGE, WHITE } from "../config";
 import { BOX_COLLIDE_OUTSET, DOOR_OPEN_ANGLE, doorColliders, getMap, mapColliders } from "../maps";
 import type { BodyPart, BoxDef, Collider, DoorDef, GameMap, PaintBlob, PlayerSnap, Pose, PropKind, RoomState } from "../types";
 import { publicRoom } from "../gather";
@@ -162,7 +162,6 @@ export class GameWorld {
   private camDir = new THREE.Vector3();
   private camRay = new THREE.Raycaster();
   private muzzleWorld = new THREE.Vector3();
-  private tracerEnd = new THREE.Vector3();
   private tracers: { line: THREE.Line; until: number }[] = [];
   /** Hunter-only trail of moving hiders: pooled flat ovals, newest last. */
   private footprints: { mesh: THREE.Mesh; at: number }[] = [];
@@ -1794,12 +1793,14 @@ export class GameWorld {
       return;
     }
     this.onShot?.(this.muzzleWorld.x, this.muzzleWorld.z, recoil);
-    this.tracerEnd.copy(this.muzzleWorld).addScaledVector(this.forward, 24);
-    const geo = new THREE.BufferGeometry().setFromPoints([
+    const right = new THREE.Vector3().crossVectors(this.forward, THREE.Object3D.DEFAULT_UP).normalize();
+    const up = new THREE.Vector3().crossVectors(right, this.forward);
+    const points = PELLETS.flatMap(([px, py]) => [
       this.muzzleWorld.clone(),
-      this.tracerEnd.clone(),
+      this.muzzleWorld.clone().addScaledVector(this.forward, TRACER_LENGTH).addScaledVector(right, px * TRACER_LENGTH).addScaledVector(up, py * TRACER_LENGTH),
     ]);
-    const line = new THREE.Line(
+    const geo = new THREE.BufferGeometry().setFromPoints(points);
+    const line = new THREE.LineSegments(
       geo,
       new THREE.LineBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0.95 }),
     );
@@ -2204,19 +2205,27 @@ export class GameWorld {
   }
 
   aimPlayer(room: RoomState, myId: string, clientX?: number, clientY?: number): string {
-    const meshes: THREE.Mesh[] = [];
+    const hunter = this.players.get(myId);
+    if (!hunter) return "";
+    const near: THREE.Mesh[] = [];
+    const far: THREE.Mesh[] = [];
     for (const [id, rig] of this.players) {
       if (id === myId || id === "copy:" + myId || !rig.group.visible || !hiderAlive(room, id)) continue;
-      for (const part of Object.values(rig.parts)) if (part.mesh.visible) meshes.push(part.mesh);
+      for (const part of Object.values(rig.parts)) if (part.mesh.visible) {
+        (rig.group.position.distanceTo(hunter.group.position) <= TAG_RANGE ? near : far).push(part.mesh);
+      }
     }
     if (clientX !== undefined && clientY !== undefined) this.setPointer(clientX, clientY);
     else this.pointer.set(0, 0);
-    this.raycaster.setFromCamera(this.pointer, this.camera);
-    const hit = this.raycaster.intersectObjects(meshes, false)[0];
-    if (!hit || this.raycaster.intersectObjects(this.camBlockers, false)[0]?.distance < hit.distance) return "";
-    const hunter = this.players.get(myId);
-    if (!hunter || !this.clearTo(hunter, hit.point)) return "";
-    return hit.object.userData.playerId;
+    const blast = (bodies: THREE.Mesh[]) => aimPellets(this.camera, this.pointer, bodies, this.camBlockers, (point) => this.clearTo(hunter, point));
+    // A body past the gun's range must not soak up a shot that also covers someone in reach. It still
+    // counts when alone: firing at a distant runner is a free miss.
+    return blast(near) || blast(far);
+  }
+
+  /** On-screen diameter of the pellet cone (px), so the crosshair shows exactly what a shot covers. */
+  spreadPx() {
+    return (Math.tan(THREE.MathUtils.degToRad(SHOT_SPREAD_DEG)) / Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))) * this.renderer.domElement.clientHeight;
   }
 
   private clearTo(hunter: CharacterRig, point: THREE.Vector3) {
@@ -2231,13 +2240,23 @@ export class GameWorld {
     return !this.sightRay.intersectObjects(this.camBlockers, false).length;
   }
 
-  hasLineOfSight(hunterId: string, targetId: string) {
+  /** `edges` also tries the corners of each part: a shot may land on a body that only peeks out. */
+  hasLineOfSight(hunterId: string, targetId: string, edges = false) {
     const hunter = this.players.get(hunterId);
     const target = this.players.get(targetId);
     if (!hunter || !target) return false;
     const point = new THREE.Vector3();
     for (const part of Object.values(target.parts)) {
-      if (part.mesh.visible && this.clearTo(hunter, part.mesh.getWorldPosition(point))) return true;
+      if (!part.mesh.visible) continue;
+      if (this.clearTo(hunter, part.mesh.getWorldPosition(point))) return true;
+      if (!edges) continue;
+      const geo = part.mesh.geometry;
+      if (!geo.boundingBox) geo.computeBoundingBox();
+      const { min, max } = geo.boundingBox!;
+      for (let i = 0; i < 8; i++) {
+        point.set(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z).multiplyScalar(0.9);
+        if (this.clearTo(hunter, point.applyMatrix4(part.mesh.matrixWorld))) return true;
+      }
     }
     return false;
   }
@@ -2455,6 +2474,41 @@ export function unlight(seen: number, white: number) {
   if (white < 8) return seen;
   const ratio = toLinear(seen) / Math.max(1e-4, toLinear(white));
   return Math.round(255 * Math.pow(Math.min(1, ratio), 1 / 2.2));
+}
+
+/** Pellet directions as sideways/upward slopes: the aim itself, then rings at half and full spread. */
+const PELLETS: [number, number][] = [[0, 0], ...[[6, 0.5], [12, 1]].flatMap(([count, ring]) =>
+  Array.from({ length: count }, (_, i): [number, number] => {
+    const angle = (i / count) * Math.PI * 2;
+    const slope = Math.tan(THREE.MathUtils.degToRad(SHOT_SPREAD_DEG)) * ring;
+    return [Math.cos(angle) * slope, Math.sin(angle) * slope];
+  }))];
+const TRACER_LENGTH = 12;
+
+/**
+ * Which player a shotgun blast at `pointer` (NDC) catches: whoever is dead on the aim, otherwise
+ * whoever takes the most pellets. Every pellet is stopped by walls on its own. "" when all miss.
+ */
+export function aimPellets(
+  camera: THREE.PerspectiveCamera,
+  pointer: THREE.Vector2,
+  bodies: THREE.Mesh[],
+  blockers: THREE.Object3D[],
+  clear: (point: THREE.Vector3) => boolean,
+): string {
+  const ray = new THREE.Raycaster();
+  const at = new THREE.Vector2();
+  const scale = 1 / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const hits = new Map<string, number>();
+  for (const [i, [px, py]] of PELLETS.entries()) {
+    ray.setFromCamera(at.set(pointer.x + (px * scale) / camera.aspect, pointer.y + py * scale), camera);
+    const hit = ray.intersectObjects(bodies, false)[0];
+    if (!hit || ray.intersectObjects(blockers, false)[0]?.distance < hit.distance || !clear(hit.point)) continue;
+    const id = hit.object.userData.playerId as string;
+    if (i === 0) return id;
+    hits.set(id, (hits.get(id) ?? 0) + 1);
+  }
+  return [...hits].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
 }
 
 /** Suggested colours come from surfaces within this reach (m). */
@@ -2728,7 +2782,11 @@ function cloneStaticModel(template: THREE.Group) {
   return clone;
 }
 
-function canSee(room: RoomState, self: PlayerSnap | undefined, other: PlayerSnap) {
+/**
+ * Who shows up (body and name tag) on whose screen. Hiders never see each other while hiding or
+ * hunted: in infection a caught hider joins the hunters and would already know every spot.
+ */
+export function canSee(room: RoomState, self: PlayerSnap | undefined, other: PlayerSnap) {
   if (!self) return true;
   if (other.id === self.id) return true;
   if (other.id === "copy:" + self.id) return !isSearchRace(room);
@@ -2737,7 +2795,7 @@ function canSee(room: RoomState, self: PlayerSnap | undefined, other: PlayerSnap
   if (room.phase === "lobby" || room.phase === "prepare" || room.phase === "reveal" || room.phase === "result") return true;
   if (isGhost(room, other.id)) return true;
   if (isHunter(room, self.id) || !hiderAlive(room, self.id)) return true;
-  if (room.phase === "hide") return !isHunter(room, other.id);
+  if (room.phase === "hide") return false;
   if (isHunter(room, other.id)) return true;
   if (room.mode === "normal" && room.caughtIds.includes(other.id)) return true;
   return false;

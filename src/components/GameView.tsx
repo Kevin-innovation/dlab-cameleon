@@ -809,7 +809,7 @@ export function GameView({
         hunterId,
         targetId,
         session.serverNow(),
-        !targetId || world.hasLineOfSight(hunterId, targetId),
+        !targetId || world.hasLineOfSight(hunterId, targetId, true),
       );
       session.setRoom(result.room);
     });
@@ -833,6 +833,7 @@ export function GameView({
     ro.observe(canvas.parentElement ?? canvas);
 
     let raf = 0;
+    let shownSpread = "";
     const loop = (t: number) => {
       const dt = Math.min(0.05, (t - last) / 1000);
       // Bots are a simulation, not player physics: on a slow frame they still cover real time
@@ -1231,6 +1232,10 @@ export function GameView({
         }
       }
       const fpsHunt = !!(me && isHunter(room, me.id) && room.phase === "hunt");
+      if (fpsHunt) {
+        const spread = `${Math.round(world.spreadPx())}px`;
+        if (spread !== shownSpread) document.documentElement.style.setProperty("--shot-spread", (shownSpread = spread));
+      }
       world.syncPlayers(withImprints(room, players), session.myId(), room, { localMoving, dt, hideLocal: fpsHunt && !world.hunterTps, now: session.serverNow() });
       world.updateCamera({
         paintOpen: paintOpenRef.current,
@@ -1699,7 +1704,8 @@ export function GameView({
               className="pointer-events-none absolute inset-0 z-[6] flex items-center justify-center"
               aria-hidden="true"
             >
-              <div className="relative h-10 w-10 rounded-full border-2 border-lime shadow-[0_0_10px_rgba(198,255,74,0.8)]">
+              {/* The ring is the pellet cone: anything inside it can be hit. */}
+              <div className="relative rounded-full border-2 border-lime shadow-[0_0_10px_rgba(198,255,74,0.8)]" style={{ width: "var(--shot-spread, 64px)", height: "var(--shot-spread, 64px)" }}>
                 <div className="absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-lime shadow-[0_0_6px_rgba(198,255,74,1)]" />
                 <div className="absolute -left-1.5 top-1/2 h-0.5 w-2 -translate-y-1/2 bg-lime" />
                 <div className="absolute -right-1.5 top-1/2 h-0.5 w-2 -translate-y-1/2 bg-lime" />
@@ -2260,7 +2266,7 @@ export function GameView({
             <li>WASD 걷기, Shift 달리기, Space 점프. 벽 앞에서 Space를 누르면 붙고, 붙은 뒤 E로 오르고 Q로 내려가며 Space로 뗍니다.</li>
             <li>화면의 자세 버튼으로 몸의 형태를 고르고, F로 페인트를 엽니다. 도구는 무늬 복사(X)·스포이드(E)·붓(B)·부위 채우기(G) 네 가지이고 M은 좌우 대칭입니다. 무늬 복사는 지금 시점에서 몸 뒤에 보이는 표면을 몸에 그대로 입힙니다. T로 휘파람, V로 관전, E로 문을 엽니다.</li>
             <li>위장도는 찍은 표면과의 유사도입니다. 몸의 윤곽과 무늬를 배경에 맞추세요. 사거리는 위장도와 관계없이 8m입니다.</li>
-            <li>술래는 1인칭으로 맵을 수색합니다. 우클릭으로 3인칭을 전환하고, 가까이 조준해 맞히면 상대를 발견합니다. 멈춰 있는 대상을 쏘다 빗나가면 잠시 경직되니 확신할 때만 쏘세요. 움직이는 카멜레온은 바닥에 발자국을 남깁니다.</li>
+            <li>술래는 1인칭으로 맵을 수색합니다. 우클릭으로 3인칭을 전환하고, 총은 산탄이라 8m 안에서 조준 원에 몸이 걸치면 맞습니다. 멈춰 있는 대상을 쏘다 빗나가면 잠시 경직되니 확신할 때만 쏘세요. 움직이는 카멜레온은 바닥에 발자국을 남깁니다.</li>
             <li>수색이 시작되면 카멜레온은 달릴 수 없습니다. 멈춘 채 술래를 가까이서 속일수록 점수가 크게 오르고, 술래가 2m 안까지 왔다가 그냥 지나가면 아슬아슬 보너스를 받습니다. 술래 근처에서 도발(T)하고 10초 버티면 추가 점수입니다.</li>
             <li>기본 숨바꼭질에서는 발견된 Hider가 관전 상태가 됩니다. 감염은 별도 커스텀 모드입니다.</li>
             <li>Tab을 누르면 참여자·생존자·탈락자와 점수가 나옵니다. 발견 +{SCORE_TAG}, 생존 승리 +{SCORE_SURVIVE}, 술래 승리 +{SCORE_HUNT_WIN}.</li>
